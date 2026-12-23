@@ -95,6 +95,7 @@ class LLMClient:
         self._client = None
         self._vision_client = None
         self._http = None
+        self._google_models_cache: list[str] | None = None
         self._init_error: str | None = None
         if not self.settings.openai_api_key:
             return
@@ -359,6 +360,38 @@ class LLMClient:
         fallbacks = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
         return [primary] + [m for m in fallbacks if m != primary]
 
+    def _discover_google_models(self) -> list[str]:
+        """Ask Google which generateContent Gemini models this API key can use."""
+        if self._google_models_cache is not None:
+            return self._google_models_cache
+        try:
+            import httpx
+            import re
+
+            base = re.sub(r"/openai/?$", "", self.settings.openai_base_url.rstrip("/"))
+            resp = httpx.get(
+                f"{base}/models",
+                headers={"x-goog-api-key": self.settings.openai_api_key},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            names: list[str] = []
+            for item in resp.json().get("models", []):
+                name = str(item.get("name", "")).removeprefix("models/")
+                methods = item.get("supportedGenerationMethods") or []
+                if (
+                    name.startswith("gemini")
+                    and "generateContent" in methods
+                    and not any(x in name.lower() for x in ("embedding", "image", "tts", "aqa"))
+                ):
+                    names.append(name)
+            # Prefer flash (cheaper/faster) and newer model generations.
+            names.sort(key=lambda n: (0 if "flash" in n else 1, 0 if ("2.5" in n or "-3" in n) else 1))
+            self._google_models_cache = names
+            return names
+        except Exception:  # noqa: BLE001
+            return []
+
     @staticmethod
     def _is_404(exc: LLMError) -> bool:
         cause = getattr(exc, "__cause__", None)
@@ -376,7 +409,11 @@ class LLMClient:
         models = self._model_candidates(vision) if self.provider == "google" else [self.model_for(vision)]
         response = None
         last_err: LLMError | None = None
-        for model in models:
+        discovered = False
+        i = 0
+        while i < len(models):
+            model = models[i]
+            i += 1
             def _call(m: str = model) -> Any:
                 return create(
                     model=m,
@@ -391,6 +428,11 @@ class LLMClient:
             except LLMError as exc:
                 last_err = exc
                 if self.provider == "google" and self._is_404(exc):
+                    if not discovered:
+                        discovered = True
+                        for m in self._discover_google_models():
+                            if m not in models:
+                                models.append(m)
                     continue
                 raise
         if response is None:
@@ -420,7 +462,11 @@ class LLMClient:
         models = self._model_candidates(vision) if self.provider == "google" else [self.model_for(vision)]
         stream_resp = None
         last_err: LLMError | None = None
-        for model in models:
+        discovered = False
+        i = 0
+        while i < len(models):
+            model = models[i]
+            i += 1
             def _call(m: str = model) -> Any:
                 return create(
                     model=m,
@@ -437,6 +483,11 @@ class LLMClient:
             except LLMError as exc:
                 last_err = exc
                 if self.provider == "google" and self._is_404(exc):
+                    if not discovered:
+                        discovered = True
+                        for m in self._discover_google_models():
+                            if m not in models:
+                                models.append(m)
                     continue
                 raise
         if stream_resp is None:

@@ -147,6 +147,39 @@ def test_google_model_fallback_on_404():
     assert used[:2] == ["gemini-2.5-flash", "gemini-2.0-flash"]
 
 
+def test_google_discovers_available_models_on_404(monkeypatch):
+    from openai import NotFoundError
+    import httpx2
+
+    s = config.Settings(provider="google", openai_api_key="AIzaTest",
+                        openai_base_url=config.PROVIDERS["google"]["base_url"],
+                        model_name="gemini-2.5-flash")
+    c = llm_client.LLMClient(s)
+    used = []
+
+    def fake_create(**kwargs):
+        used.append(kwargs["model"])
+        if kwargs["model"] in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+            resp = httpx2.Response(404, text='{"error":"not found"}',
+                                   request=httpx2.Request("POST", "https://x"))
+            raise NotFoundError(message="Error code: 404", response=resp, body=None)
+        return _response("OK from discovered model")
+
+    def fake_get(url, **kwargs):
+        assert url.endswith("/v1beta/models")
+        assert kwargs["headers"]["x-goog-api-key"] == "AIzaTest"
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"models": [
+            {"name": "models/gemini-3-flash-preview", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+        ]})
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    res = c.complete([{"role": "user", "content": "hi"}])
+    assert res.content == "OK from discovered model"
+    assert used[-1] == "gemini-3-flash-preview"
+
+
 def test_anthropic_adapter_complete_and_stream():
     class FakeResponse:
         def __init__(self, payload=None, lines=None):
