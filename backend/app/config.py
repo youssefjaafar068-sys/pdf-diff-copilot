@@ -98,6 +98,12 @@ class Settings:
     request_timeout: float = field(default_factory=lambda: _env_float("REQUEST_TIMEOUT", 120.0))
     max_retries: int = field(default_factory=lambda: _env_int("MAX_RETRIES", 3))
 
+    # Serverless hosts freeze the process after the response, so a background
+    # thread would never finish; when enabled, documents are processed inline.
+    sync_processing: bool = field(
+        default_factory=lambda: _env_bool("SYNC_PROCESSING", bool(os.environ.get("VERCEL")))
+    )
+
     price_input_per_1m: float = field(default_factory=lambda: _env_float("PRICE_INPUT_PER_1M", 2.50))
     price_cached_input_per_1m: float = field(default_factory=lambda: _env_float("PRICE_CACHED_INPUT_PER_1M", 0.30))
     price_output_per_1m: float = field(default_factory=lambda: _env_float("PRICE_OUTPUT_PER_1M", 10.00))

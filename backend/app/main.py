@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.concurrency import iterate_in_threadpool
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from . import comparator, config, db, llm, llm_client, pdf_engine, reports
 from .llm_client import LLMError, Usage
@@ -311,7 +311,10 @@ async def upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
         raise HTTPException(400, str(exc))
 
     db.insert_document(doc_id, stored_name, original, sha, str(dest), len(data))
-    _executor.submit(_process_job, doc_id, str(dest))
+    if config.settings.sync_processing:
+        await run_in_threadpool(_process_job, doc_id, str(dest))
+    else:
+        _executor.submit(_process_job, doc_id, str(dest))
     return {"duplicate": False, "document": _document_payload(db.get_document(doc_id))}
 
 
