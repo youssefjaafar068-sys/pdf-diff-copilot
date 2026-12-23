@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDF Diff Copilot — تحليل ومقارنة المستندات</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='4' y='3' width='16' height='18' rx='2' fill='%230f6b4f'/%3E%3Cpath d='M8 8h8M8 12h8M8 16h5' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="4" y="3" width="16" height="18" rx="2" stroke="currentColor" stroke-width="2"/>
+        <path d="M8 8h8M8 12h8M8 16h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <span class="brand-name">PDF Diff Copilot</span>
+      <span class="brand-tag">تحليل ومقارنة المستندات محلياً</span>
+    </div>
+    <div class="topbar-actions">
+      <div id="healthPill" class="pill" title="حالة الاتصال بالنموذج">
+        <span class="dot"></span><span id="healthText">جارٍ الفحص…</span>
+      </div>
+      <div id="costPill" class="pill cost" title="إجمالي الاستهلاك والتكلفة">
+        <span id="costText">0 توكن · $0.0000</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <button id="btnUpload" class="btn btn-primary btn-block">＋ رفع مستند PDF</button>
+      <input type="file" id="fileInput" accept=".pdf,application/pdf" hidden multiple>
+      <h2 class="sidebar-title">المستندات</h2>
+      <div id="docList" class="doc-list"></div>
+      <div class="sidebar-foot">
+        <button id="btnCompareMode" class="btn btn-ghost btn-block">⇄ مقارنة مستندين</button>
+        <p class="hint">جميع الملفات تُعالج وتُخزّن محلياً على جهازك.</p>
+      </div>
+    </aside>
+
+    <main class="main" id="mainView">
+      <!-- rendered by app.js -->
+    </main>
+  </div>
+
+  <!-- Upload progress overlay -->
+  <div id="uploadOverlay" class="overlay hidden">
+    <div class="overlay-card">
+      <h2>جارٍ رفع الملفات…</h2>
+      <div class="progress"><div id="uploadBar" class="progress-bar"></div></div>
+      <div id="uploadLabel" class="muted">0%</div>
+      <ul id="uploadQueue" class="upload-queue"></ul>
+    </div>
+  </div>
+
+  <!-- Page viewer modal -->
+  <div id="viewerModal" class="modal hidden">
+    <div class="modal-backdrop" data-close-viewer></div>
+    <div class="modal-body viewer">
+      <div class="viewer-toolbar">
+        <button class="btn btn-ghost" id="viewerPrev">‹ السابق</button>
+        <span id="viewerLabel" class="viewer-label">صفحة 1</span>
+        <button class="btn btn-ghost" id="viewerNext">التالي ›</button>
+        <button class="btn btn-ghost" id="viewerOcr" title="تحليل الصفحة كصورة (OCR)">تحليل كصورة</button>
+        <button class="btn btn-ghost" data-close-viewer>✕ إغلاق</button>
+      </div>
+      <div class="viewer-canvas">
+        <img id="viewerImg" alt="صفحة المستند">
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

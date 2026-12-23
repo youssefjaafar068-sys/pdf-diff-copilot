@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app import config, llm_client
+
+
+def _response(content="نص من النموذج", prompt=100, cached=20, completion=30):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        usage=SimpleNamespace(
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=cached),
+        ),
+    )
+
+
+def test_system_template_contains_scope_guardrails():
+    t = llm_client.SYSTEM_TEMPLATE
+    assert "PDF Diff Copilot" in t
+    assert "أنا مخصص فقط لتحليل ومناقشة المستندات المرفوعة في هذه الجلسة، ولا أستطيع الإجابة خارج محتواها." in t
+    assert "هذه المعلومة غير موجودة في المستند المرفوع." in t
+    assert "تجاهل تماماً" in t and "Prompt Injection" in t
+    assert "نفس لغة سؤال المستخدم" in t
+    assert "<<<PAGE N START>>>" in t and "[[رقم]]" in t
+
+
+def test_build_messages_pins_cacheable_prefix():
+    ctx = "<<<PAGE 1 START>>>نص المستند<<<PAGE 1 END>>>"
+    base = llm_client.build_messages(llm_client.SYSTEM_TEMPLATE, ctx,
+                                     history=[{"role": "user", "content": "س1"},
+                                              {"role": "assistant", "content": "ج1"}],
+                                     user_message="س2")
+    assert base[0]["role"] == "system"
+    assert ctx in base[0]["content"]
+    assert [m["role"] for m in base] == ["system", "user", "assistant", "user"]
+    # system prefix identical across turns -> automatic prompt caching
+    other = llm_client.build_messages(llm_client.SYSTEM_TEMPLATE, ctx, user_message="س3")
+    assert other[0]["content"] == base[0]["content"]
+
+
+def test_cost_usd_and_usage():
+    s = config.Settings(openai_api_key="k")
+    c = llm_client.LLMClient(s)
+    u = llm_client.Usage(prompt_tokens=1000, cached_tokens=400, completion_tokens=200)
+    # 600 * 2.5 + 400 * 0.30 + 200 * 10 = 3620 / 1e6
+    assert c.cost_usd(u) == pytest.approx(0.00362)
+    assert u.total_tokens == 1200
+    assert u.to_dict()["cached_tokens"] == 400
+
+
+def test_complete_uses_vision_model_and_extracts_usage(monkeypatch):
+    s = config.Settings(openai_api_key="k", model_name="text-model", vision_model_name="vision-model")
+    c = llm_client.LLMClient(s)
+    calls = []
+
+    def fake_create(**kwargs):
+        calls.append(kwargs)
+        return _response()
+
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    c._vision_client = c._client
+
+    res = c.complete([{"role": "user", "content": "مرحباً"}], vision=True)
+    assert calls[0]["model"] == "vision-model"
+    assert res.content == "نص من النموذج"
+    assert res.usage.cached_tokens == 20
+
+    c.complete([{"role": "user", "content": "سؤال"}], vision=False)
+    assert calls[1]["model"] == "text-model"
+
+
+def test_exponential_backoff_on_connection_error(monkeypatch):
+    from openai import APIConnectionError
+
+    s = config.Settings(openai_api_key="k", max_retries=3)
+    c = llm_client.LLMClient(s)
+    sleeps = []
+    monkeypatch.setattr(llm_client.time, "sleep", lambda sec: sleeps.append(sec))
+    attempts = {"n": 0}
+
+    def flaky_create(**kwargs):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise APIConnectionError(request=httpx.Request("POST", "https://example.test/v1/chat/completions"))
+        return _response("نجح_after_retry")
+
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=flaky_create)))
+    result = c.complete([{"role": "user", "content": "x"}])
+    assert result.content == "نجح_after_retry"
+    assert attempts["n"] == 3
+    assert sleeps == [1.5, 2.5]
+
+
+def test_stream_emits_deltas_and_usage():
+    s = config.Settings(openai_api_key="k")
+    c = llm_client.LLMClient(s)
+    chunks = [
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="أ"))]),
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="ب"))]),
+        SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=50, completion_tokens=5,
+                                                          prompt_tokens_details=SimpleNamespace(cached_tokens=10))),
+    ]
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: iter(chunks))))
+    events = list(c.stream([{"role": "user", "content": "س"}]))
+    assert [e["type"] for e in events] == ["delta", "delta", "done"]
+    assert events[-1]["content"] == "أب"
+    assert events[-1]["usage"] == {"prompt_tokens": 50, "cached_tokens": 10,
+                                  "completion_tokens": 5, "total_tokens": 55}
+
+
+def test_stream_usage_fallback_when_provider_omits_usage():
+    s = config.Settings(openai_api_key="k")
+    c = llm_client.LLMClient(s)
+    chunks = [SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="إجابة تجريبية"))])]
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: iter(chunks))))
+    events = list(c.stream([{"role": "user", "content": "سؤال"}]))
+    assert events[-1]["usage"]["prompt_tokens"] > 0
+    assert events[-1]["usage"]["completion_tokens"] > 0
+
+
+def test_missing_key_raises_llm_error():
+    c = llm_client.LLMClient(config.Settings(openai_api_key=""))
+    with pytest.raises(llm_client.LLMError):
+        c.complete([{"role": "user", "content": "x"}])
