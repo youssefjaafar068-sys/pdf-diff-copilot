@@ -25,6 +25,9 @@ def _inline_md(line: str) -> str:
     return line
 
 
+_TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$")
+
+
 def markdown_to_html(md: str) -> str:
     """Convert a small, well-understood Markdown subset to safe HTML."""
     lines = _escape(md or "").splitlines()
@@ -33,6 +36,7 @@ def markdown_to_html(md: str) -> str:
     in_code = False
     code_buf: list[str] = []
     para: list[str] = []
+    table_rows: list[list[str]] = []
 
     def flush_para() -> None:
         nonlocal para
@@ -46,10 +50,29 @@ def markdown_to_html(md: str) -> str:
             out.append(f"</{in_list}>")
             in_list = None
 
+    def flush_table() -> None:
+        nonlocal table_rows
+        if not table_rows:
+            return
+        rows = table_rows
+        table_rows = []
+        head, body = rows[0], rows[1:]
+        parts = ["<table>", "<tr>" + "".join(f"<th>{c}</th>" for c in head) + "</tr>"]
+        for row in body:
+            parts.append(
+                "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>"
+            )
+        parts.append("</table>")
+        out.append("".join(parts))
+
+    def is_table_line(stripped: str) -> bool:
+        return len(stripped) >= 2 and stripped.startswith("|") and stripped.endswith("|")
+
     for line in lines:
         if line.strip().startswith("```"):
             flush_para()
             close_list()
+            flush_table()
             if in_code:
                 out.append("<pre><code>" + "<br>".join(code_buf) + "</code></pre>")
                 code_buf = []
@@ -65,25 +88,30 @@ def markdown_to_html(md: str) -> str:
         if not stripped:
             flush_para()
             close_list()
+            flush_table()
             continue
 
         if stripped.startswith("#"):
             flush_para()
             close_list()
+            flush_table()
             level = len(stripped) - len(stripped.lstrip("#"))
             out.append(f"<h{min(level, 4)}>{_inline_md(stripped.lstrip('#').strip())}</h{min(level, 4)}>")
             continue
 
-        if stripped.startswith("|") and stripped.endswith("|") and "---" not in stripped:
+        if is_table_line(stripped):
             flush_para()
             close_list()
-            cells = [_inline_md(c.strip()) for c in stripped.strip("|").split("|")]
-            out.append("<table><tr>" + "".join(f"<th>{c}</th>" for c in cells) + "</tr>")
+            if _TABLE_SEP_RE.match(stripped):
+                continue
+            table_rows.append([_inline_md(c.strip()) for c in stripped.strip("|").split("|")])
             continue
 
         m = re.match(r"^([-*+]|\d+[.)])\s+(.*)$", stripped)
         if m:
             flush_para()
+            close_list()
+            flush_table()
             kind = "ul" if m.group(1) in ("-", "*", "+") else "ol"
             if in_list != kind:
                 close_list()
@@ -95,13 +123,16 @@ def markdown_to_html(md: str) -> str:
         if stripped.startswith(">"):
             flush_para()
             close_list()
+            flush_table()
             out.append(f"<blockquote>{_inline_md(stripped.lstrip('>').strip())}</blockquote>")
             continue
 
+        flush_table()
         para.append(_inline_md(line))
 
     flush_para()
     close_list()
+    flush_table()
     if in_code:
         out.append("<pre><code>" + "<br>".join(code_buf) + "</code></pre>")
     return "\n".join(out)

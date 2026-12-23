@@ -66,9 +66,11 @@ python -m pytest
 ```powershell
 cd E:\pdf-diff-copilot\frontend
 npm install
-Copy-Item .env.example .env.local   # NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+Copy-Item .env.example .env.local   # BACKEND_URL=http://127.0.0.1:8000
 npm run dev
 ```
+
+> الواجهة ترسل طلباتها إلى `/api/*` على نفس الأصل، ويحوّلها `next.config.ts` إلى `BACKEND_URL` (الافتراضي `http://127.0.0.1:8000`)، لذا لا حاجة لـ CORS في التطوير. يمكن بدلاً من ذلك ضبط `NEXT_PUBLIC_API_URL` للاتصال بالـ Backend مباشرة من المتصفح.
 
 افتح `http://127.0.0.1:3000`. تحقق الجودة:
 
@@ -85,7 +87,7 @@ npm run build
 
 ### Frontend على Vercel
 1. اربط المستودع واختر **Root Directory = `frontend`** (أو استورد مجلد `frontend/` مباشرة).
-2. أضف متغير البيئة: `NEXT_PUBLIC_API_URL=https://<your-backend-url>`.
+2. أضف متغير البيئة: `BACKEND_URL=https://<your-backend-url>` (يُمرَّر عبر Rewrite من Next.js إلى الـ API).
 3. ارفع — يكشف `vercel.json` إعداد Next.js تلقائياً ويشغّل `npm run build`.
 
 ### Backend على Railway / Render / Fly.io

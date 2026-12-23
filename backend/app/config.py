@@ -18,7 +18,9 @@ except Exception:  # pragma: no cover
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+# Serverless hosts (e.g. Vercel) mount the bundle read-only, so DATA_DIR can be
+# pointed at a writable path such as /tmp/pdfdiff-data via the environment.
+DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR / "data").expanduser()
 UPLOAD_DIR = DATA_DIR / "uploads"
 IMAGE_DIR = DATA_DIR / "page_images"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -83,7 +85,7 @@ class Settings:
     openai_base_url: str = field(
         default_factory=lambda: os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
     )
-    model_name: str = field(default_factory=lambda: os.environ.get("MODEL_NAME", "gpt-6.1-sol").strip())
+    model_name: str = field(default_factory=lambda: os.environ.get("MODEL_NAME", "gpt-4o-mini").strip())
     # Optional separate model/endpoint for vision/OCR calls; falls back to text settings.
     vision_model_name: str = field(default_factory=lambda: os.environ.get("VISION_MODEL_NAME", "").strip())
     vision_base_url: str = field(default_factory=lambda: os.environ.get("VISION_BASE_URL", "").strip())

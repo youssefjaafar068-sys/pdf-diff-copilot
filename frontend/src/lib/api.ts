@@ -17,9 +17,10 @@ import type {
 
 const SETTINGS_KEY = "pdf_diff_copilot.model_settings";
 
-export const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
+// Empty by default: requests go to the same origin and Next.js rewrites
+// `/api/*` to the backend (see next.config.ts). Set NEXT_PUBLIC_API_URL only
+// when calling a backend on a different origin directly.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
 
 /** Browser-only model settings; the key is never stored on the server or in git. */
 export function getModelSettings(): ModelSettings | null {
@@ -197,14 +198,33 @@ export const api = {
       body: JSON.stringify({ page_range: pageRange ?? null }),
     }),
 
-  analyze: (id: string) =>
+  getAnalysis: (id: string) =>
+    request<AnalysisResponse>(`/api/documents/${encodeURIComponent(id)}/analysis`),
+
+  analyze: (id: string, options: { vision?: boolean; pageRange?: number[] } = {}) =>
     request<AnalysisResponse>(`/api/documents/${encodeURIComponent(id)}/analyze`, {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify({
+        vision: Boolean(options.vision),
+        page_range: options.pageRange ?? null,
+      }),
     }),
 
   entitiesExportUrl: (id: string, format: "json" | "csv") =>
     `${API_URL}/api/documents/${encodeURIComponent(id)}/entities/export?format=${format}`,
+
+  listSessions: (documentId?: string) =>
+    request<Array<{
+      id: string;
+      mode: string;
+      title: string;
+      document_id: string;
+      document2_id: string | null;
+      document_name: string | null;
+      created_at: string;
+    }>>(
+      `/api/sessions${documentId ? `?document_id=${encodeURIComponent(documentId)}` : ""}`,
+    ),
 
   createSession: (documentId: string, mode = "single", document2Id?: string) =>
     request<{ session_id: string }>("/api/sessions", {

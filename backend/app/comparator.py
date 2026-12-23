@@ -19,14 +19,15 @@ from .utils import normalize_whitespace
 # ---------------------------------------------------------------------------
 # Section detection
 # ---------------------------------------------------------------------------
+# Headings must carry a clause marker (a number, a colon, or a dash) so plain
+# table cells such as "البند القيمة التاريخ" are not mistaken for sections.
 _HEADING_RE = re.compile(
     r"^\s*(?:"
-    r"البند|بند|المادة|مادة|الفصل|فصل|القسم|قسم|"
-    r"المُلحق|الملحق|ملحق|"
-    r"section|article|clause|appendix|part|"
-    r"\d{1,3}[\.\)\-]\s*\d{0,3}[\.\)\-]?|"   # 1. / 1.2 / 1)
-    r"\d{1,3}\s*[\)\-]"
-    r")\s*[:\-]?\s*\S",
+    r"(?:المادة|مادة|البند|بند|الفصل|فصل|القسم|قسم|المُلحق|الملحق|ملحق)"
+    r"(?:\s+[^\s:：]{1,15})?\s*[:：\-–—]"
+    r"|(?:section|article|clause|appendix|part)\s+(?:\d+|[ivxlcdm]+)\b"
+    r"|\d{1,3}(?:\.\d{1,3})*[.\)\-:]\s+\S"
+    r")",
     re.IGNORECASE,
 )
 
@@ -34,6 +35,8 @@ _HEADING_RE = re.compile(
 def _is_heading(line: str) -> bool:
     stripped = line.strip()
     if not stripped or len(stripped) > 120:
+        return False
+    if stripped.startswith(("|", "•", "-", "*")):
         return False
     return bool(_HEADING_RE.match(stripped))
 
@@ -201,32 +204,62 @@ def _norm_title(title: str) -> str:
     return t
 
 
-def match_sections(old_sections: list[dict[str, Any]], new_sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Pair sections between the two versions and report their status."""
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:المادة|مادة|البند|بند|الفصل|فصل|القسم|قسم|المُلحق|الملحق|ملحق|"
+    r"section|article|clause|appendix|part|الباب|باب)"
+    r"(?=\s|[:：\-–—.]|\d|[٠-٩]|$)"
+    r"\s*(?:[\d٠-٩]+|[ivxlcdm]+|[^\s]{1,12})?\s*[:：\-–—.]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _title_core(norm_title: str) -> str:
+    """Strip a leading clause label/number so renumbered sections still match."""
+    return _TITLE_PREFIX_RE.sub("", norm_title).strip()
+
+
+def _title_similarity(a: str, b: str) -> float:
     import difflib
 
+    if a == b:
+        return 0.999 if not a else 1.0
+    if not a or not b:
+        return 0.0
+    ca, cb = _title_core(a), _title_core(b)
+    if ca and ca == cb:
+        return 1.0
+    if not ca or not cb:
+        return difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio() * 0.5
+    return difflib.SequenceMatcher(a=ca, b=cb, autojunk=False).ratio()
+
+
+def match_sections(old_sections: list[dict[str, Any]], new_sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair sections between the two versions and report their status."""
     old_titles = [_norm_title(s["title"]) for s in old_sections]
     new_titles = [_norm_title(s["title"]) for s in new_sections]
 
-    # greedy pairing by title similarity
-    result: list[dict[str, Any]] = []
-    new_matched: set[int] = set()
+    # Best-first greedy pairing by title similarity (ties favour document order).
+    candidates: list[tuple[float, int, int]] = []
     for oi, ot in enumerate(old_titles):
-        best = None
-        best_score = 0.0
         for ni, nt in enumerate(new_titles):
-            if ni in new_matched:
-                continue
-            score = difflib.SequenceMatcher(a=ot, b=nt, autojunk=False).ratio()
-            if ot and nt and ot == nt:
-                score = 1.0
-            if score > best_score:
-                best_score, best = score, ni
-        if best is not None and best_score >= 0.5:
-            new_matched.add(best)
-            old_s = old_sections[oi]
-            new_s = new_sections[best]
-            if old_s["body"].strip() == new_s["body"].strip():
+            score = _title_similarity(ot, nt)
+            if score >= 0.6:
+                candidates.append((score, oi, ni))
+    candidates.sort(key=lambda c: (-c[0], c[1], c[2]))
+
+    pairing: dict[int, int] = {}
+    used_old: set[int] = set()
+    for _score, oi, ni in candidates:
+        if oi in used_old or ni in pairing.values():
+            continue
+        pairing[oi] = ni
+        used_old.add(oi)
+
+    result: list[dict[str, Any]] = []
+    for oi, old_s in enumerate(old_sections):
+        if oi in pairing:
+            new_s = new_sections[pairing[oi]]
+            if old_s["body"].strip() == new_s["body"].strip() and old_s["title"].strip() == new_s["title"].strip():
                 status = "same"
             else:
                 status = "modified"
@@ -241,15 +274,16 @@ def match_sections(old_sections: list[dict[str, Any]], new_sections: list[dict[s
         else:
             result.append({
                 "status": "removed",
-                "old_title": old_sections[oi]["title"],
+                "old_title": old_s["title"],
                 "new_title": "",
-                "old_body": old_sections[oi]["body"],
+                "old_body": old_s["body"],
                 "new_body": "",
-                "diffs": diff_texts(old_sections[oi]["body"], ""),
+                "diffs": diff_texts(old_s["body"], ""),
             })
 
+    matched_new = set(pairing.values())
     for ni, new_s in enumerate(new_sections):
-        if ni not in new_matched:
+        if ni not in matched_new:
             result.append({
                 "status": "added",
                 "old_title": "",

@@ -12,12 +12,14 @@ export function PageViewer({
   totalPages,
   onClose,
   onPageChange,
+  onChanged,
 }: {
   docId: string;
   page: number;
   totalPages: number;
   onClose: () => void;
   onPageChange: (p: number) => void;
+  onChanged?: () => void;
 }) {
   const { health, refreshDocs, refreshStatus, showToast } = useWorkspace();
   const [textData, setTextData] = useState<PageTextResponse | null>(null);
@@ -37,6 +39,14 @@ export function PageViewer({
 
   useEffect(() => { void loadText(); }, [loadText]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const runOcr = async () => {
     setOcrBusy(true);
     try {
@@ -44,6 +54,7 @@ export function PageViewer({
       await loadText();
       await refreshDocs();
       await refreshStatus();
+      onChanged?.();
       showToast(`تم تحليل الصفحة ${page} كصورة.`);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "تعذّر تحليل الصفحة");
@@ -53,7 +64,12 @@ export function PageViewer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 md:p-6" role="dialog" aria-modal="true">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 md:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`عارض الصفحة ${page}`}
+    >
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
           <div className="flex items-center gap-2">

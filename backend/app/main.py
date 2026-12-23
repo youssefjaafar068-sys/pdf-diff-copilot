@@ -30,6 +30,15 @@ from .utils import (
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     db.init_db()
+    # Jobs run in this process only, so anything still "processing" at startup
+    # was interrupted; surface it as an error so the file can be re-uploaded.
+    for stalled in db.list_documents():
+        if stalled["status"] == "processing":
+            db.update_document(
+                stalled["id"],
+                status="error",
+                error="توقفت المعالجة قبل اكتمالها — أعد رفع الملف.",
+            )
     yield
 
 
@@ -272,11 +281,17 @@ async def upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
     sha = sha256_bytes(data)
     existing = db.get_document_by_sha(sha)
     if existing:
-        return {
-            "duplicate": True,
-            "message": "هذا الملف مرفوع مسبقاً (تطابق بصمة SHA-256).",
-            "document": _document_payload(existing),
-        }
+        if existing["status"] == "error":
+            # A previously failed upload must not block a fresh attempt.
+            db.delete_document(existing["id"])
+            Path(existing["file_path"]).unlink(missing_ok=True)
+            shutil.rmtree(config.IMAGE_DIR / existing["id"], ignore_errors=True)
+        else:
+            return {
+                "duplicate": True,
+                "message": "هذا الملف مرفوع مسبقاً (تطابق بصمة SHA-256).",
+                "document": _document_payload(existing),
+            }
 
     doc_id = uuid4().hex
     stored_name = f"{doc_id}.pdf"
@@ -357,6 +372,8 @@ def get_page_text(doc_id: str, page_number: int) -> dict[str, Any]:
 @app.get("/api/documents/{doc_id}/page/{page_number}/image")
 def get_page_image(doc_id: str, page_number: int, dpi: int = 0) -> FileResponse:
     doc = _require_ready(db.get_document(doc_id))
+    if page_number < 1 or page_number > doc["page_count"]:
+        raise HTTPException(404, "الصفحة غير موجودة.")
     handle = pdf_engine.open_pdf(doc["file_path"])
     try:
         path = pdf_engine.render_page_image(handle, page_number, doc_id, dpi or None)
@@ -429,6 +446,53 @@ def ocr_pages(request: Request, doc_id: str, payload: OcrRequest | None = None) 
 # ---------------------------------------------------------------------------
 # Analysis (summary + entities)
 # ---------------------------------------------------------------------------
+def _normalize_entities(raw: Any) -> dict[str, list[str]]:
+    source = raw if isinstance(raw, dict) else {}
+    out: dict[str, list[str]] = {}
+    for key in ("names", "organizations", "amounts", "dates", "clauses"):
+        values = source.get(key) or []
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            values = [values]
+        out[key] = [str(v).strip() for v in values if str(v).strip()]
+    return out
+
+
+@app.get("/api/documents/{doc_id}/analysis")
+def get_analysis(doc_id: str) -> dict[str, Any]:
+    """Return the previously saved analysis for a document, if any."""
+    _require_ready(db.get_document(doc_id))
+    summary_row = db.get_analysis(doc_id, "summary")
+    entities_row = db.get_analysis(doc_id, "entities")
+    if not summary_row and not entities_row:
+        raise HTTPException(404, "لم يتم تحليل المستند بعد.")
+    summary = ""
+    if summary_row:
+        decoded = json.loads(summary_row["content_json"])
+        summary = decoded if isinstance(decoded, str) else str(decoded)
+    entities = _normalize_entities(
+        json.loads(entities_row["content_json"]) if entities_row else None
+    )
+    rows = [r for r in (summary_row, entities_row) if r is not None]
+    prompt_tokens = sum(int(r["prompt_tokens"] or 0) for r in rows)
+    cached_tokens = sum(int(r["cached_tokens"] or 0) for r in rows)
+    completion_tokens = sum(int(r["completion_tokens"] or 0) for r in rows)
+    return {
+        "summary": summary,
+        "entities": entities,
+        "truncated": False,
+        "saved": True,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "cached_tokens": cached_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        },
+        "cost_usd": round(sum(float(r["cost_usd"] or 0.0) for r in rows), 6),
+    }
+
+
 @app.post("/api/documents/{doc_id}/analyze")
 def analyze_document(request: Request, doc_id: str, payload: AnalyzeRequest | None = None) -> dict[str, Any]:
     doc = _require_ready(db.get_document(doc_id))
@@ -441,13 +505,19 @@ def analyze_document(request: Request, doc_id: str, payload: AnalyzeRequest | No
         doc_id, config.settings.max_doc_tokens, payload.page_range
     )
     base = llm.build_messages(llm.SYSTEM_TEMPLATE, context)
+    images = _collect_vision_images(doc, payload.page_range, payload.vision)
+
+    def instruction(text: str) -> dict[str, Any]:
+        if not images:
+            return {"role": "user", "content": text}
+        return {"role": "user", "content": [{"type": "text", "text": text}, *images]}
 
     try:
-        summary_res = client.complete(base + [{"role": "user", "content": SUMMARY_INSTRUCTION}], temperature=0.2)
-        entities_res = client.complete(base + [{"role": "user", "content": ENTITIES_INSTRUCTION}], temperature=0.0)
+        summary_res = client.complete(base + [instruction(SUMMARY_INSTRUCTION)], temperature=0.2, vision=bool(images))
+        entities_res = client.complete(base + [instruction(ENTITIES_INSTRUCTION)], temperature=0.0, vision=bool(images))
     except LLMError as exc:
         raise HTTPException(502, str(exc)) from exc
-    entities = extract_json_object(entities_res.content) or {}
+    entities = _normalize_entities(extract_json_object(entities_res.content))
 
     combined = Usage(
         prompt_tokens=summary_res.usage.prompt_tokens + entities_res.usage.prompt_tokens,
@@ -518,9 +588,11 @@ def create_session(payload: SessionCreate) -> dict[str, Any]:
 
 
 @app.get("/api/sessions")
-def list_sessions() -> list[dict[str, Any]]:
+def list_sessions(document_id: str | None = None) -> list[dict[str, Any]]:
     out = []
     for s in db.list_sessions():
+        if document_id and s["document_id"] != document_id:
+            continue
         doc = db.get_document(s["document_id"])
         out.append({
             "id": s["id"],
@@ -589,10 +661,10 @@ def chat(request: Request, session_id: str, payload: ChatRequest, stream: bool =
     if not client.available:
         raise HTTPException(503, "لم يتم إعداد OPENAI_API_KEY — أضِف المفتاح في .env ثم أعد التشغيل.")
 
-    # persist the user turn first
-    db.insert_message(session_id, "user", payload.content, [])
-
+    # Build the prompt from the stored history *before* inserting this turn,
+    # otherwise the new user message is sent to the model twice.
     messages = _build_chat_messages(session, payload.content, payload.page_range, payload.vision)
+    db.insert_message(session_id, "user", payload.content, [])
 
     use_vision = any(
         isinstance(m.get("content"), list)
@@ -602,7 +674,10 @@ def chat(request: Request, session_id: str, payload: ChatRequest, stream: bool =
     reply_model = client.model_for(use_vision)
 
     if not stream:
-        result = client.complete(messages, temperature=0.3, vision=use_vision)
+        try:
+            result = client.complete(messages, temperature=0.3, vision=use_vision)
+        except LLMError as exc:
+            raise HTTPException(502, str(exc)) from exc
         citations = parse_page_refs(result.content)
         cost = client.cost_usd(result.usage)
         mid = db.insert_message(
@@ -647,6 +722,10 @@ def chat(request: Request, session_id: str, payload: ChatRequest, stream: bool =
                     return
         except LLMError as exc:
             yield "data: " + json.dumps({"type": "error", "message": str(exc)}, ensure_ascii=False) + "\n\n"
+        except Exception as exc:  # noqa: BLE001 - never drop the SSE stream silently
+            yield "data: " + json.dumps(
+                {"type": "error", "message": f"تعذّر إكمال الإجابة: {exc}"}, ensure_ascii=False
+            ) + "\n\n"
 
     return StreamingResponse(
         iterate_in_threadpool(sse_gen()),
@@ -663,8 +742,9 @@ def compare_documents(request: Request, payload: CompareRequest) -> dict[str, An
     doc_a = _require_ready(db.get_document(payload.document_id_a))
     doc_b = _require_ready(db.get_document(payload.document_id_b))
 
-    text_a = pdf_engine.build_document_text(payload.document_id_a)
-    text_b = pdf_engine.build_document_text(payload.document_id_b)
+    # Table rows are compared structurally below, so drop them from the prose diff.
+    text_a = pdf_engine.build_document_text(payload.document_id_a, exclude_tables=True)
+    text_b = pdf_engine.build_document_text(payload.document_id_b, exclude_tables=True)
 
     def _tables(doc_id: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

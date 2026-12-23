@@ -28,10 +28,16 @@ except ImportError:  # pragma: no cover
     import fitz
 
 ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
 FONT_CANDIDATES = [
+    SCRIPT_DIR / "fonts" / "NotoSansArabic-Regular.ttf",
     Path("C:/Windows/Fonts/arial.ttf"),
     Path("C:/Windows/Fonts/tahoma.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf"),
+    Path("/Library/Fonts/Arial.ttf"),
+    Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
 ]
 
 V1_TEXT = [
