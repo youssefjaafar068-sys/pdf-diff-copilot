@@ -8,8 +8,9 @@ export function ApiKeyCard({ feature }: { feature: string }) {
         <span>مفتاح النموذج غير مُفعّل بعد</span>
       </div>
       <p className="leading-7 text-amber-900">
-        ميزة «{feature}» تحتاج إلى <code className="rounded bg-amber-100 px-1">OPENAI_API_KEY</code> في ملف{" "}
-        <code className="rounded bg-amber-100 px-1">backend/.env</code> ثم إعادة تشغيل الخادم.
+        ميزة «{feature}» تحتاج إلى مفتاح نموذج: اضغط «⚙ إعدادات النموذج» في الشريط العلوي لإدخال مفتاح
+        OpenAI أو Google Gemini أو Anthropic Claude، أو أضف <code className="rounded bg-amber-100 px-1">OPENAI_API_KEY</code>{" "}
+        في <code className="rounded bg-amber-100 px-1">backend/.env</code> وأعد التشغيل.
         يمكنك في هذه الأثناء تصفّح صفحات المستند وتشغيل المقارنة المحلية بشكل كامل دون مفتاح.
       </p>
     </div>

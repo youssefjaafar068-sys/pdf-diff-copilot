@@ -6,6 +6,27 @@ from pathlib import Path
 from app import config
 
 
+def test_provider_key_headers_do_not_persist(client):
+    headers = {"X-API-Key": "sk-test-key", "X-LLM-Provider": "google", "X-LLM-Model": "gemini-2.5-flash"}
+    r = client.get("/api/health", headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["provider"] == "google"
+    assert body["key_source"] == "request"
+    assert body["model"] == "gemini-2.5-flash"
+    assert body["llm_available"] is True
+    assert "generativelanguage.googleapis.com" in body["base_url"]
+    assert set(body["providers"]) == {"openai", "google", "anthropic"}
+
+    anth = client.get("/api/health", headers={"X-API-Key": "sk-ant-test", "X-LLM-Provider": "anthropic"})
+    assert anth.status_code == 200
+    assert anth.json()["provider"] == "anthropic"
+    assert anth.json()["model"] == config.PROVIDERS["anthropic"]["default_model"]
+
+    bad = client.get("/api/health", headers={"X-API-Key": "k", "X-LLM-Provider": "unknown"})
+    assert bad.status_code == 400
+
+
 def test_health_and_static(client, fake_llm):
     r = client.get("/api/health")
     assert r.status_code == 200

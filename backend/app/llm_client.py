@@ -15,6 +15,7 @@ Design notes
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator
@@ -88,11 +89,26 @@ class LLMClient:
 
     def __init__(self, settings: config.Settings | None = None):
         self.settings = settings or config.settings
+        self.provider = (self.settings.provider or "openai").strip().lower()
+        if self.provider not in config.PROVIDERS:
+            self.provider = "openai"
         self._client = None
         self._vision_client = None
+        self._http = None
         self._init_error: str | None = None
-        if self.settings.openai_api_key:
-            try:
+        if not self.settings.openai_api_key:
+            return
+        try:
+            if self.provider == "anthropic":
+                import httpx
+
+                self._http = httpx.Client(
+                    timeout=self.settings.request_timeout,
+                    follow_redirects=True,
+                )
+                self._client = self._http  # marker of availability
+                self._vision_client = self._http
+            else:
                 from openai import OpenAI  # lazy import
 
                 kwargs = dict(
@@ -106,12 +122,16 @@ class LLMClient:
                     self._vision_client = self._client
                 else:
                     self._vision_client = OpenAI(base_url=vision_base, **kwargs)
-            except Exception as exc:  # noqa: BLE001
-                self._init_error = str(exc)
+        except Exception as exc:  # noqa: BLE001
+            self._init_error = str(exc)
 
     @property
     def available(self) -> bool:
         return self._client is not None
+
+    @property
+    def anthropic_base_url(self) -> str:
+        return self.settings.openai_base_url.rstrip("/") or config.PROVIDERS["anthropic"]["base_url"]
 
     @property
     def model(self) -> str:
@@ -142,13 +162,15 @@ class LLMClient:
     # ------------------------------------------------------------ retry loop
     def _with_retries(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         from openai import APIStatusError, APITimeoutError, APIConnectionError, RateLimitError
+        import httpx
 
         attempts = max(1, self.settings.max_retries)
         last: Exception | None = None
         for attempt in range(attempts):
             try:
                 return fn(*args, **kwargs)
-            except (APITimeoutError, APIConnectionError, RateLimitError) as exc:
+            except (APITimeoutError, APIConnectionError, RateLimitError, httpx.TimeoutException,
+                    httpx.TransportError) as exc:
                 last = exc
                 if attempt == attempts - 1:
                     break
@@ -158,9 +180,132 @@ class LLMClient:
                 if exc.status_code < 500 or attempt == attempts - 1:
                     raise LLMError(f"أعاد المزوّد خطأ {exc.status_code}: {exc.message}") from exc
                 time.sleep(min(2 ** attempt + 0.5, 8.0))
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                last = exc
+                if status < 500 or attempt == attempts - 1:
+                    raise LLMError(f"أعاد المزوّد خطأ {status}: {exc.response.text[:300]}") from exc
+                time.sleep(min(2 ** attempt + 0.5, 8.0))
             except LLMError:
                 raise
         raise LLMError(f"تعذّر الاتصال بالنموذج بعد {attempts} محاولات: {last}")
+
+    # ------------------------------------------------------ Anthropic adapter
+    def _anthropic_request(self, messages: list[dict[str, Any]], model: str,
+                           temperature: float, max_tokens: int, stream: bool) -> Any:
+        """Translate OpenAI-style messages into Anthropic Messages API payload."""
+        system_parts: list[str] = []
+        chat: list[dict[str, Any]] = []
+        for m in messages:
+            role = m.get("role")
+            content = m.get("content")
+            if role == "system":
+                if isinstance(content, str):
+                    system_parts.append(content)
+                continue
+            if role not in ("user", "assistant"):
+                continue
+            blocks: list[dict[str, Any]] = []
+            if isinstance(content, str):
+                blocks.append({"type": "text", "text": content})
+            elif isinstance(content, list):
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "text" and isinstance(part.get("text"), str):
+                        blocks.append({"type": "text", "text": part["text"]})
+                    elif "image_url" in part:
+                        url = str((part["image_url"] or {}).get("url") or "")
+                        if url.startswith("data:") and ";base64," in url:
+                            header, b64 = url.split(";base64,", 1)
+                            media = header.replace("data:", "") or "image/png"
+                            blocks.append({"type": "image", "source": {
+                                "type": "base64", "media_type": media, "data": b64,
+                            }})
+            if not blocks:
+                continue
+            # Anthropic requires alternating roles
+            if chat and chat[-1]["role"] == role:
+                chat[-1]["content"].extend(blocks)
+            else:
+                chat.append({"role": role, "content": blocks})
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": chat,
+            "stream": stream,
+        }
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
+        headers = {
+            "x-api-key": self.settings.openai_api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        return self._http.post(f"{self.anthropic_base_url}/messages", headers=headers, json=payload)
+
+    def _anthropic_complete(self, messages: list[dict[str, Any]], model: str,
+                            temperature: float, max_tokens: int) -> LLMResult:
+        resp = self._with_retries(
+            self._anthropic_request, messages, model, temperature, max_tokens, False
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        content = "".join(
+            b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
+        )
+        u = data.get("usage") or {}
+        usage = Usage(
+            prompt_tokens=int(u.get("input_tokens", 0) or 0),
+            cached_tokens=int(u.get("cache_read_input_tokens", 0) or 0),
+            completion_tokens=int(u.get("output_tokens", 0) or 0),
+        )
+        if usage.total_tokens == 0:
+            usage = self._fallback_usage(messages, content)
+        return LLMResult(content=content, usage=usage)
+
+    def _anthropic_stream(self, messages: list[dict[str, Any]], model: str,
+                          temperature: float, max_tokens: int) -> Iterator[dict[str, Any]]:
+        resp = self._with_retries(
+            self._anthropic_request, messages, model, temperature, max_tokens, True
+        )
+        resp.raise_for_status()
+        usage = Usage()
+        parts: list[str] = []
+        try:
+            for line in resp.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    ev = json.loads(line[5:].strip())
+                except Exception:  # noqa: BLE001
+                    continue
+                kind = ev.get("type")
+                if kind == "message_start":
+                    u = (ev.get("message") or {}).get("usage") or {}
+                    usage.prompt_tokens = int(u.get("input_tokens", 0) or 0)
+                    usage.cached_tokens = int(u.get("cache_read_input_tokens", 0) or 0)
+                elif kind == "content_block_delta":
+                    delta = ev.get("delta") or {}
+                    if delta.get("type") == "text_delta" and delta.get("text"):
+                        piece = delta["text"]
+                        parts.append(piece)
+                        yield {"type": "delta", "text": piece}
+                elif kind == "message_delta":
+                    u = ev.get("usage") or {}
+                    usage.completion_tokens = int(u.get("output_tokens", 0) or 0)
+                elif kind == "error":
+                    raise LLMError(f"أعاد المزوّد خطأ: {(ev.get('error') or {}).get('message', 'غير معروف')}")
+        except LLMError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            yield {"type": "delta", "text": "\n\n[⚠ انقطع البث: تم إرجاع النص حتى هذه النقطة]"}
+            raise LLMError(f"انقطع البث من النموذج: {exc}") from exc
+        content = "".join(parts)
+        if usage.total_tokens == 0:
+            usage = self._fallback_usage(messages, content)
+        yield {"type": "done", "content": content, "usage": usage.to_dict()}
 
     # -------------------------------------------------------------- complete
     def _extract_usage(self, response: Any) -> Usage:
@@ -205,7 +350,10 @@ class LLMClient:
     def complete(self, messages: list[dict[str, Any]], temperature: float = 0.2,
                  max_tokens: int = 2048, vision: bool = False) -> LLMResult:
         if not self.available:
-            raise LLMError("لم يتم إعداد OPENAI_API_KEY — أضِف المفتاح في ملف .env ثم أعد التشغيل.")
+            raise LLMError("لم يتم إعداد مفتاح النموذج — أضفه من «إعدادات النموذج» أو في ملف .env ثم أعد التشغيل.")
+
+        if self.provider == "anthropic":
+            return self._anthropic_complete(messages, self.model_for(vision), temperature, max_tokens)
 
         create = self._client_for(vision).chat.completions.create
 
@@ -233,7 +381,11 @@ class LLMClient:
         """Yield events: ``{"type": "delta", "text": ...}`` then a final
         ``{"type": "done", "usage": {...}, "content": ...}``."""
         if not self.available:
-            raise LLMError("لم يتم إعداد OPENAI_API_KEY — أضِف المفتاح في ملف .env ثم أعد التشغيل.")
+            raise LLMError("لم يتم إعداد مفتاح النموذج — أضفه من «إعدادات النموذج» أو في ملف .env ثم أعد التشغيل.")
+
+        if self.provider == "anthropic":
+            yield from self._anthropic_stream(messages, self.model_for(vision), temperature, max_tokens)
+            return
 
         create = self._client_for(vision).chat.completions.create
 

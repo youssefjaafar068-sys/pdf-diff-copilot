@@ -11,12 +11,56 @@ import type {
   PageTextResponse,
   SessionDetail,
   UploadResponse,
+  ModelSettings,
   Usage,
 } from "./types";
+
+const SETTINGS_KEY = "pdf_diff_copilot.model_settings";
 
 export const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
 ).replace(/\/+$/, "");
+
+/** Browser-only model settings; the key is never stored on the server or in git. */
+export function getModelSettings(): ModelSettings | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ModelSettings>;
+    if (!parsed.apiKey) return null;
+    return {
+      provider: parsed.provider === "google" || parsed.provider === "anthropic" ? parsed.provider : "openai",
+      apiKey: parsed.apiKey,
+      model: parsed.model || "",
+      baseUrl: parsed.baseUrl || "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setModelSettings(settings: ModelSettings): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+export function clearModelSettings(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(SETTINGS_KEY);
+}
+
+export function modelHeaders(): Record<string, string> {
+  const s = getModelSettings();
+  if (!s?.apiKey) return {};
+  const headers: Record<string, string> = {
+    "X-API-Key": s.apiKey.trim(),
+    "X-LLM-Provider": s.provider,
+  };
+  if (s.model.trim()) headers["X-LLM-Model"] = s.model.trim();
+  if (s.baseUrl.trim()) headers["X-LLM-Base-URL"] = s.baseUrl.trim();
+  return headers;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -34,6 +78,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.body && !(init.body instanceof FormData)
         ? { "Content-Type": "application/json" }
         : {}),
+      ...modelHeaders(),
       ...(init?.headers || {}),
     },
     cache: "no-store",
@@ -97,6 +142,7 @@ export const api = {
     new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_URL}/api/documents/upload`);
+      for (const [k, v] of Object.entries(modelHeaders())) xhr.setRequestHeader(k, v);
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable && onProgress) {
           onProgress(Math.round((e.loaded / e.total) * 100));
@@ -184,7 +230,7 @@ export const api = {
       `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/messages?stream=true`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...modelHeaders() },
         body: JSON.stringify({ content, vision: Boolean(options.vision) }),
         signal: options.signal,
       },

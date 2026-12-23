@@ -1,11 +1,30 @@
+export type ProviderId = "openai" | "google" | "anthropic";
+
+export interface ProviderInfo {
+  label: string;
+  base_url: string;
+  default_model: string;
+  default_vision_model: string;
+}
+
+export interface ModelSettings {
+  provider: ProviderId;
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+}
+
 export interface HealthResponse {
   status: string;
   version: string;
+  provider: ProviderId;
+  key_source: "env" | "request";
   model: string;
   vision_model: string;
   llm_available: boolean;
   base_url: string;
   vision_base_url: string;
+  providers: Record<ProviderId, ProviderInfo>;
 }
 
 export interface CostSummary {

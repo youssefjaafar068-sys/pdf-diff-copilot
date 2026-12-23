@@ -11,14 +11,14 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import iterate_in_threadpool
 
-from . import comparator, config, db, llm, pdf_engine, reports
+from . import comparator, config, db, llm, llm_client, pdf_engine, reports
 from .llm_client import LLMError, Usage
 from .utils import (
     extract_json_object,
@@ -128,6 +128,37 @@ def _usage_from_dict(d: dict[str, Any]) -> Usage:
     )
 
 
+def _client_for_request(request: Request) -> Any:
+    """Use per-request provider/API key from headers, else the server env client.
+
+    Headers (sent by the frontend's model settings):
+      X-API-Key, X-LLM-Provider (openai|google|anthropic),
+      X-LLM-Model, X-LLM-Base-URL
+    Keys are never persisted on the server.
+    """
+    key = (request.headers.get("X-API-Key") or "").strip()
+    if not key:
+        return llm.get_client()
+
+    provider = (request.headers.get("X-LLM-Provider") or "openai").strip().lower()
+    if provider not in config.PROVIDERS:
+        raise HTTPException(400, "مزوّد غير مدعوم. المزوّدات المتاحة: openai, google, anthropic")
+    preset = config.PROVIDERS[provider]
+    custom_base = (request.headers.get("X-LLM-Base-URL") or "").strip()
+    base_url = custom_base or preset["base_url"]
+    model = (request.headers.get("X-LLM-Model") or "").strip() or preset["default_model"]
+    vision_model = (request.headers.get("X-LLM-Vision-Model") or "").strip()
+    settings = config.Settings(
+        provider=provider,
+        openai_api_key=key,
+        openai_base_url=base_url,
+        model_name=model,
+        vision_model_name=vision_model,
+        vision_base_url="",
+    )
+    return llm_client.LLMClient(settings)
+
+
 def _require_ready(doc: dict[str, Any] | None) -> dict[str, Any]:
     if doc is None:
         raise HTTPException(404, "المستند غير موجود.")
@@ -204,16 +235,20 @@ def _collect_vision_images(doc: dict[str, Any], page_range: list[int] | None,
 # Lifecycle
 # ---------------------------------------------------------------------------
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    client = llm.get_client()
+def health(request: Request) -> dict[str, Any]:
+    client = _client_for_request(request)
+    by_header = bool((request.headers.get("X-API-Key") or "").strip())
     return {
         "status": "ok",
         "version": "1.0.0",
+        "provider": getattr(client, "provider", config.settings.provider),
+        "key_source": "request" if by_header else "env",
         "model": client.model,
         "vision_model": client.vision_model,
         "llm_available": client.available,
-        "base_url": config.settings.openai_base_url,
+        "base_url": config.settings.openai_base_url if not by_header else getattr(client.settings, "openai_base_url", ""),
         "vision_base_url": config.settings.vision_base_url or config.settings.openai_base_url,
+        "providers": config.PROVIDERS,
     }
 
 
@@ -344,9 +379,9 @@ def render_page(doc_id: str, page_number: int) -> dict[str, Any]:
 
 
 @app.post("/api/documents/{doc_id}/ocr")
-def ocr_pages(doc_id: str, payload: OcrRequest | None = None) -> dict[str, Any]:
+def ocr_pages(request: Request, doc_id: str, payload: OcrRequest | None = None) -> dict[str, Any]:
     doc = _require_ready(db.get_document(doc_id))
-    client = llm.get_client()
+    client = _client_for_request(request)
     if not client.available:
         raise HTTPException(503, "لم يتم إعداد OPENAI_API_KEY — تعذّر تفعيل وضع تحليل الصور.")
 
@@ -395,9 +430,9 @@ def ocr_pages(doc_id: str, payload: OcrRequest | None = None) -> dict[str, Any]:
 # Analysis (summary + entities)
 # ---------------------------------------------------------------------------
 @app.post("/api/documents/{doc_id}/analyze")
-def analyze_document(doc_id: str, payload: AnalyzeRequest | None = None) -> dict[str, Any]:
+def analyze_document(request: Request, doc_id: str, payload: AnalyzeRequest | None = None) -> dict[str, Any]:
     doc = _require_ready(db.get_document(doc_id))
-    client = llm.get_client()
+    client = _client_for_request(request)
     if not client.available:
         raise HTTPException(503, "لم يتم إعداد OPENAI_API_KEY — أضِف المفتاح في .env ثم أعد التشغيل.")
 
@@ -541,13 +576,13 @@ def _build_chat_messages(session: dict[str, Any], user_content: str,
 
 
 @app.post("/api/sessions/{session_id}/messages")
-def chat(session_id: str, payload: ChatRequest, stream: bool = Query(default=True)) -> Any:
+def chat(request: Request, session_id: str, payload: ChatRequest, stream: bool = Query(default=True)) -> Any:
     session = db.get_session(session_id)
     if session is None:
         raise HTTPException(404, "الجلسة غير موجودة.")
     _require_ready(db.get_document(session["document_id"]))
 
-    client = llm.get_client()
+    client = _client_for_request(request)
     if not client.available:
         raise HTTPException(503, "لم يتم إعداد OPENAI_API_KEY — أضِف المفتاح في .env ثم أعد التشغيل.")
 
@@ -621,7 +656,7 @@ def chat(session_id: str, payload: ChatRequest, stream: bool = Query(default=Tru
 # Comparison
 # ---------------------------------------------------------------------------
 @app.post("/api/compare")
-def compare_documents(payload: CompareRequest) -> dict[str, Any]:
+def compare_documents(request: Request, payload: CompareRequest) -> dict[str, Any]:
     doc_a = _require_ready(db.get_document(payload.document_id_a))
     doc_b = _require_ready(db.get_document(payload.document_id_b))
 
@@ -641,7 +676,7 @@ def compare_documents(payload: CompareRequest) -> dict[str, Any]:
 
     semantic = ""
     usage: dict[str, Any] | None = None
-    client = llm.get_client()
+    client = _client_for_request(request)
     if client.available and comparison["diffs"]:
         diff_lines = []
         for d in comparison["diffs"][:40]:
@@ -678,8 +713,8 @@ def compare_documents(payload: CompareRequest) -> dict[str, Any]:
 # Cost / usage
 # ---------------------------------------------------------------------------
 @app.get("/api/cost/summary")
-def cost_summary() -> dict[str, Any]:
-    client = llm.get_client()
+def cost_summary(request: Request) -> dict[str, Any]:
+    client = _client_for_request(request)
     return {
         **db.usage_summary(),
         "model": client.model,

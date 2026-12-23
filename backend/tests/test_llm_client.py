@@ -123,6 +123,58 @@ def test_stream_usage_fallback_when_provider_omits_usage():
     assert events[-1]["usage"]["completion_tokens"] > 0
 
 
+def test_anthropic_adapter_complete_and_stream():
+    class FakeResponse:
+        def __init__(self, payload=None, lines=None):
+            self._payload = payload
+            self._lines = lines or []
+            self.status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+        def iter_lines(self):
+            return iter(self._lines)
+
+    s = config.Settings(provider="anthropic", openai_api_key="sk-ant-test",
+                        openai_base_url="https://api.anthropic.com/v1", model_name="claude-3-5-haiku-latest")
+    c = llm_client.LLMClient(s)
+    assert c.available and c.provider == "anthropic"
+
+    posted = []
+
+    def fake_post(url, headers=None, json=None):
+        posted.append((url, headers, json))
+        if json.get("stream"):
+            return FakeResponse(lines=[
+                'data: {"type":"message_start","message":{"usage":{"input_tokens":120,"cache_read_input_tokens":20}}}',
+                'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"مرحباً"}}',
+                'data: {"type":"message_delta","usage":{"output_tokens":7}}',
+                'data: {"type":"message_stop"}',
+            ])
+        return FakeResponse({"content": [{"type": "text", "text": "إجابة Claude"}],
+                             "usage": {"input_tokens": 100, "output_tokens": 12, "cache_read_input_tokens": 10}})
+
+    c._http = SimpleNamespace(post=fake_post)
+    msgs = llm_client.build_messages("أنت مساعد المستند", "«نص الصفحة»", user_message="سؤال")
+    res = c.complete(msgs)
+    assert res.content == "إجابة Claude"
+    assert res.usage.prompt_tokens == 100 and res.usage.cached_tokens == 10
+    assert posted[0][1]["x-api-key"] == "sk-ant-test"
+    assert posted[0][1]["anthropic-version"] == "2023-06-01"
+    assert posted[0][2]["system"].startswith("أنت مساعد المستند")
+    assert posted[0][2]["messages"][-1]["role"] == "user"
+
+    events = list(c.stream(msgs))
+    assert [e["type"] for e in events] == ["delta", "done"]
+    assert events[0]["text"] == "مرحباً"
+    assert events[-1]["usage"]["prompt_tokens"] == 120
+    assert events[-1]["usage"]["completion_tokens"] == 7
+
+
 def test_missing_key_raises_llm_error():
     c = llm_client.LLMClient(config.Settings(openai_api_key=""))
     with pytest.raises(llm_client.LLMError):

@@ -54,8 +54,31 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+PROVIDERS: dict[str, dict[str, str]] = {
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+        "default_vision_model": "gpt-4o-mini",
+    },
+    "google": {
+        "label": "Google Gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "default_model": "gemini-2.5-flash",
+        "default_vision_model": "gemini-2.5-flash",
+    },
+    "anthropic": {
+        "label": "Anthropic Claude",
+        "base_url": "https://api.anthropic.com/v1",
+        "default_model": "claude-3-5-haiku-latest",
+        "default_vision_model": "claude-3-5-haiku-latest",
+    },
+}
+
+
 @dataclass
 class Settings:
+    provider: str = field(default_factory=lambda: os.environ.get("LLM_PROVIDER", "openai").strip().lower())
     openai_api_key: str = field(default_factory=lambda: os.environ.get("OPENAI_API_KEY", "").strip())
     openai_base_url: str = field(
         default_factory=lambda: os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()

@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { getModelSettings } from "@/lib/api";
 import { fmtCost, fmtTokens } from "@/lib/format";
 import { BrandMark } from "./Brand";
 import { Filename } from "./Filename";
+import { ModelSettingsModal } from "./ModelSettingsModal";
 import { useWorkspace } from "./WorkspaceProvider";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
@@ -13,10 +15,17 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const {
     docs, health, cost, loadingDocs, uploading, uploadProgress,
-    selectedDocId, setSelectedDocId, uploadFiles, deleteDoc,
+    selectedDocId, setSelectedDocId, uploadFiles, deleteDoc, refreshStatus,
   } = useWorkspace();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeProvider, setActiveProvider] = useState<string | null>(null);
+
+  useEffect(() => {
+    const saved = getModelSettings();
+    setActiveProvider(saved ? saved.provider : null);
+  }, [settingsOpen]);
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -57,12 +66,20 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             {!health
               ? "الخادم غير متاح"
               : health.llm_available
-                ? `النموذج: ${health.model}`
+                ? `${health.provider === "google" ? "Gemini" : health.provider === "anthropic" ? "Claude" : "OpenAI"}: ${health.model}`
                 : "مفتاح API غير مُفعّل"}
           </span>
           <span className="badge bg-slate-100 text-slate-700" title="إجمالي التوكنات والتكلفة">
             {fmtTokens((cost?.prompt_tokens ?? 0) + (cost?.completion_tokens ?? 0))} توكن · {fmtCost(cost?.cost_usd)}
           </span>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className={`btn-secondary px-3 py-1.5 text-xs ${activeProvider ? "border-brand-500 text-brand-700" : ""}`}
+            title="إعداد مفتاح OpenAI / Google Gemini / Anthropic Claude"
+          >
+            ⚙ إعدادات النموذج{activeProvider ? " ✓" : ""}
+          </button>
           <Link href="/" className="btn-ghost px-2 py-1 text-xs">الرئيسية</Link>
         </div>
       </header>
@@ -162,6 +179,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
         <main className="min-w-0 flex-1 p-5 md:p-7">{children}</main>
       </div>
+
+      <ModelSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={() => void refreshStatus()}
+      />
     </div>
   );
 }

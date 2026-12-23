@@ -45,8 +45,12 @@ python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 التوثيق التفاعلي: `http://127.0.0.1:8000/docs`
 
 متغيرات مهمة في `backend/.env`:
-- `OPENAI_API_KEY`، `OPENAI_BASE_URL`، `MODEL_NAME`، `VISION_MODEL_NAME`، `VISION_BASE_URL`
+- `LLM_PROVIDER=openai|google|anthropic`، `OPENAI_API_KEY`، `OPENAI_BASE_URL`، `MODEL_NAME`، `VISION_MODEL_NAME`، `VISION_BASE_URL`
 - `ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000` (يُقرأ ديناميكياً في CORS؛ أضف رابط Vercel عند النشر)
+
+### إدخال مفتاح API من الواجهة (OpenAI / Google Gemini / Anthropic Claude)
+في شريط `/app` اضغط **«⚙ إعدادات النموذج»**، اختر المزوّد، أدخل المفتاح (واسم النموذج أو Base URL اختيارياً)، ثم احفظ.
+يُحفظ المفتاح في متصفحك (`localStorage`) فقط ويُرسل في ترويسات `X-API-Key` و`X-LLM-Provider` و`X-LLM-Model` مع كل طلب إلى الـ Backend، ولا يُخزَّن في SQLite أو على الخادم. يدعم Google عبر نقطة OpenAI المتوافقة، وAnthropic عبر Messages API الأصلية (بما فيها البث الحي والصور).
 
 اختبارات الـ backend:
 
