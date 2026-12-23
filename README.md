@@ -95,6 +95,10 @@ npm run build
 2. أضف متغيرات البيئة: `OPENAI_API_KEY`، `OPENAI_BASE_URL`، `MODEL_NAME`، و`ALLOWED_ORIGINS=https://<your-vercel-app>.vercel.app`.
 3. لتخزين دائم على Render/Fly، اربط وحدة تخزين بـ `/app/data` (وإلا يُعاد إنشاء SQLite عند كل نشر).
 
+### Backend على Vercel (للتجربة السريعة)
+- يستخدم النظامان تلقائياً `DATA_DIR=/tmp/pdfdiff-data` و`SYNC_PROCESSING=1` عند وجود `VERCEL`، لأن حزمة الدالة للقراءة فقط وتُجمَّد بعد إرسال الرد.
+- تنبيه: `/tmp` مؤقت — تُفقد المستندات عند بدء تشغيل بارد (Cold Start) جديد، لذا استخدم Railway/Render للإنتاج الفعلي.
+
 ## مزايا الواجهة
 
 - `/` صفحة هبوط تجارية: هيرو لمراجعة العقود وعروض الأسعار والمناقصات، ميزات، 3 خطوات، 3 باقات، FAQ، وتذييل.
