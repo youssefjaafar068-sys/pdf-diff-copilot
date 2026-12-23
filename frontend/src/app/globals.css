@@ -2,16 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --font-arabic: "IBM Plex Sans Arabic", system-ui, sans-serif;
-}
-
 html {
   scroll-behavior: smooth;
 }
 
 body {
-  font-family: var(--font-arabic);
+  font-family: var(--font-arabic), system-ui, sans-serif;
   text-align: right;
 }
 

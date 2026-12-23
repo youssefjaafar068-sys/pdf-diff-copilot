@@ -153,15 +153,18 @@ def detect_scanned(texts: list[str], min_chars_per_page: int = 25) -> bool:
 
 
 def render_page_image(doc: fitz.Document, page_number: int, document_id: str,
-                      dpi: int | None = None) -> str:
-    """Render one page (1-based) to PNG, cached on disk. Returns the path."""
-    dpi = dpi or config.settings.page_render_dpi
+                      dpi: int | None = None, force: bool = False) -> str:
+    """Render one page (1-based) to PNG, cached on disk per DPI. Returns the path."""
+    dpi = max(50, min(int(dpi or config.settings.page_render_dpi), 300))
     config.ensure_dirs()
     target_dir = config.IMAGE_DIR / document_id
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / f"page_{page_number:04d}.png"
-    if target.exists():
+    # Keep a copy at the configured OCR/vision resolution and one per requested DPI.
+    target = target_dir / f"page_{page_number:04d}_{dpi}.png"
+    if target.exists() and not force:
         return str(target)
+    if page_number < 1 or page_number > doc.page_count:
+        raise PDFProcessingError(f"الصفحة {page_number} غير موجودة (عدد الصفحات: {doc.page_count}).")
 
     zoom = dpi / 72.0
     mat = fitz.Matrix(zoom, zoom)
@@ -253,7 +256,7 @@ def render_scanned_pages(document_id: str, page_range: list[int] | None = None,
         for p in target:
             pn = p["page_number"]
             try:
-                img_path = render_page_image(handle, pn, document_id)
+                img_path = render_page_image(handle, pn, document_id, force=force)
                 db.update_page(p["id"], image_path=img_path)
                 rendered.append({"page_number": pn, "image_path": img_path})
             except PDFProcessingError:  # pragma: no cover - skip un-renderable page
@@ -263,8 +266,47 @@ def render_scanned_pages(document_id: str, page_range: list[int] | None = None,
     return rendered
 
 
+def _strip_table_rows(text: str, tables: list[dict[str, Any]]) -> str:
+    """Drop text lines that are just table rows (cells already compared separately)."""
+    cells: set[str] = set()
+    for table in tables or []:
+        for cell in table.get("header") or []:
+            cells.add(normalize_whitespace(str(cell)))
+        for row in table.get("rows") or []:
+            for cell in row or []:
+                cells.add(normalize_whitespace(str(cell)))
+    cells = {c for c in cells if len(c) >= 2}
+    if not cells:
+        return text
+    ordered = sorted(cells, key=len, reverse=True)
+    kept: list[str] = []
+    for line in (text or "").splitlines():
+        norm = normalize_whitespace(line)
+        if norm:
+            remainder = norm
+            hits = 0
+            for cell in ordered:
+                if cell in remainder:
+                    hits += 1
+                    remainder = remainder.replace(cell, " ")
+            leftover = re.sub(r"[\s|,;:\-–—.]+", "", remainder)
+            if hits >= 2 and len(leftover) <= 2:
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _page_text_for_context(page: dict[str, Any], include_ocr: bool = True) -> str:
+    text = page["raw_text"] or ""
+    ocr = (page.get("ocr_text") or "").strip() if include_ocr else ""
+    # OCR text is copied into raw_text for text-less pages; avoid duplicating it.
+    if ocr and ocr not in text:
+        text = (text + "\n\n" + ocr).strip()
+    return text
+
+
 def build_document_text(document_id: str, page_range: list[int] | None = None,
-                        include_ocr: bool = True) -> str:
+                        include_ocr: bool = True, exclude_tables: bool = False) -> str:
     """Assemble page texts into one deterministic string with page markers."""
     pages = db.get_pages(document_id)
     if page_range:
@@ -272,16 +314,24 @@ def build_document_text(document_id: str, page_range: list[int] | None = None,
         pages = [p for p in pages if p["page_number"] in allowed]
     parts: list[str] = []
     for p in pages:
-        text = p["raw_text"] or ""
-        if include_ocr and p["ocr_text"]:
-            text = (text + "\n\n" + p["ocr_text"]).strip()
+        text = _page_text_for_context(p, include_ocr=include_ocr)
+        if exclude_tables:
+            try:
+                tables = json.loads(p["tables_json"] or "[]")
+            except (ValueError, TypeError):
+                tables = []
+            text = _strip_table_rows(text, tables if isinstance(tables, list) else [])
         parts.append(f"\n\n<<<PAGE {p['page_number']} START>>>\n{text}\n<<<PAGE {p['page_number']} END>>>")
     return "".join(parts)
 
 
-def page_index_overview(document_id: str, max_pages: int = 200) -> str:
+def page_index_overview(document_id: str, max_pages: int = 200,
+                        page_range: list[int] | None = None) -> str:
     """Compact page-by-page map (number + word count + first line) for huge docs."""
     pages = db.get_pages(document_id)
+    if page_range:
+        allowed = set(page_range)
+        pages = [p for p in pages if p["page_number"] in allowed]
     lines = []
     for p in pages[:max_pages]:
         first = " ".join((p["raw_text"] or "").split()[:12])
@@ -291,11 +341,27 @@ def page_index_overview(document_id: str, max_pages: int = 200) -> str:
 
 def fit_document_context(document_id: str, max_tokens: int,
                          page_range: list[int] | None = None) -> tuple[str, bool]:
-    """Return (context_text, truncated). Truncates to a page-map overview when
-    the full text would exceed ``max_tokens``."""
+    """Return (context_text, truncated).
+
+    When the full text exceeds ``max_tokens`` the context becomes a page-map
+    overview followed by as many complete pages as still fit the budget.
+    """
     full = build_document_text(document_id, page_range=page_range)
     if estimate_tokens(full) <= max_tokens:
         return full, False
-    overview = page_index_overview(document_id)
-    # include as many full pages as fit, then the overview
-    return overview, True
+    pages = db.get_pages(document_id)
+    if page_range:
+        allowed = set(page_range)
+        pages = [p for p in pages if p["page_number"] in allowed]
+    overview = page_index_overview(document_id, page_range=page_range)
+    context = "فهرس الصفحات:\n" + overview
+    budget = max(0, max_tokens - estimate_tokens(context))
+    for p in pages[:200]:
+        text = _page_text_for_context(p)
+        block = f"\n\n<<<PAGE {p['page_number']} START>>>\n{text}\n<<<PAGE {p['page_number']} END>>>"
+        cost = estimate_tokens(block)
+        if cost > budget:
+            break
+        context += block
+        budget -= cost
+    return context, True

@@ -83,7 +83,7 @@ class Settings:
     openai_base_url: str = field(
         default_factory=lambda: os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
     )
-    model_name: str = field(default_factory=lambda: os.environ.get("MODEL_NAME", "gpt-6.1-sol").strip())
+    model_name: str = field(default_factory=lambda: os.environ.get("MODEL_NAME", "gpt-4o-mini").strip())
     # Optional separate model/endpoint for vision/OCR calls; falls back to text settings.
     vision_model_name: str = field(default_factory=lambda: os.environ.get("VISION_MODEL_NAME", "").strip())
     vision_base_url: str = field(default_factory=lambda: os.environ.get("VISION_BASE_URL", "").strip())

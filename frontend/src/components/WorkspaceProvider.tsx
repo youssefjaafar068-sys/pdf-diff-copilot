@@ -94,19 +94,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       }
       setUploading(false);
       setUploadProgress(0);
-      if (ok) {
-        await refreshDocs();
-        // Poll briefly until background extraction finishes.
-        for (let i = 0; i < 60; i += 1) {
-          await new Promise((r) => window.setTimeout(r, 600));
-          const list = await api.listDocuments().catch(() => docs);
-          setDocs(list);
-          if (list.every((d) => d.status !== "processing")) break;
-        }
-        await refreshDocs();
-      }
+      if (ok) await refreshDocs();
     },
-    [docs, refreshDocs, showToast],
+    [refreshDocs, showToast],
   );
 
   const deleteDoc = useCallback(
@@ -128,6 +118,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setInterval(() => void refreshStatus(), 15000);
     return () => window.clearInterval(timer);
   }, [refreshDocs, refreshStatus]);
+
+  // Keep refreshing while any uploaded document is still being extracted.
+  const hasProcessing = docs.some((d) => d.status === "processing");
+  useEffect(() => {
+    if (!hasProcessing) return;
+    const timer = window.setInterval(() => void refreshDocs(), 1500);
+    return () => window.clearInterval(timer);
+  }, [hasProcessing, refreshDocs]);
 
   return (
     <WorkspaceContext.Provider

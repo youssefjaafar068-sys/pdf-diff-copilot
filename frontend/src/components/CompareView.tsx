@@ -50,9 +50,17 @@ export function CompareView() {
 
   useEffect(() => {
     const list = docs.filter((d) => d.status === "ready");
-    if (list.length >= 1 && !idA) setIdA(list[0].id);
-    if (list.length >= 2 && !idB) setIdB(list[1].id);
-  }, [docs, idA, idB]);
+    const ids = new Set(list.map((d) => d.id));
+    setIdA((prev) => (prev && ids.has(prev) ? prev : list[0]?.id ?? ""));
+    setIdB((prev) => {
+      if (prev && ids.has(prev) && prev !== idA) return prev;
+      return list.find((d) => d.id !== idA)?.id ?? "";
+    });
+  }, [docs, idA]);
+
+  useEffect(() => {
+    setResult(null);
+  }, [idA, idB]);
 
   const run = async () => {
     if (!idA || !idB || idA === idB) {
@@ -91,6 +99,8 @@ export function CompareView() {
   const s = result?.comparison.summary;
   const diffs = result?.comparison.diffs ?? [];
   const tableDiffs = result?.comparison.table_diffs ?? [];
+  // Table diffs are also included in `diffs`; show them only in their own section.
+  const textDiffs = diffs.filter((d) => d.section !== "الجداول");
 
   return (
     <div className="space-y-6">
@@ -156,10 +166,12 @@ export function CompareView() {
           )}
 
           <h2 className="text-base font-bold">تفاصيل الفروقات</h2>
-          {diffs.length ? (
-            <div className="space-y-3">{diffs.map((d, i) => <DiffCard key={i} d={d} index={i + 1} />)}</div>
+          {textDiffs.length ? (
+            <div className="space-y-3">{textDiffs.map((d, i) => <DiffCard key={i} d={d} index={i + 1} />)}</div>
           ) : (
-            <div className="card p-8 text-center text-sm text-slate-500">لا توجد فروقات بين المستندين.</div>
+            <div className="card p-8 text-center text-sm text-slate-500">
+              {tableDiffs.length ? "لا توجد فروقات نصية — راجع فروقات الجداول أدناه." : "لا توجد فروقات بين المستندين."}
+            </div>
           )}
 
           {tableDiffs.length > 0 && (

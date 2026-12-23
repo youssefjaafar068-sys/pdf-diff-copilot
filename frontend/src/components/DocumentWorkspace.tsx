@@ -1,7 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { downloadBlob, openHtmlReport } from "@/lib/format";
 import type { AnalysisResponse, DocumentDetail } from "@/lib/types";
@@ -18,28 +18,80 @@ type Tab = "summary" | "entities" | "chat" | "pages";
 export function DocumentWorkspace({ docId }: { docId: string }) {
   const { health, refreshStatus, showToast } = useWorkspace();
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("summary");
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [vision, setVision] = useState(false);
   const [busy, setBusy] = useState(false);
   const [viewerPage, setViewerPage] = useState<number | null>(null);
   const analysisCache = useRef<Record<string, AnalysisResponse>>({});
 
+  const loadDoc = useCallback(async () => {
+    setLoadError(null);
+    setDoc(null);
+    try {
+      const d = await api.getDocument(docId);
+      setDoc(d);
+      setVision(!d.has_text);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "تعذّر تحميل المستند";
+      setLoadError(msg);
+      showToast(msg);
+    }
+  }, [docId, showToast]);
+
+  const refreshDoc = useCallback(async () => {
+    try {
+      setDoc(await api.getDocument(docId));
+    } catch {
+      /* keep the previously loaded document */
+    }
+  }, [docId]);
+
   useEffect(() => {
     let active = true;
-    setDoc(null);
     setViewerPage(null);
-    api.getDocument(docId)
-      .then((d) => { if (active) setDoc(d); })
-      .catch((e) => { if (active) showToast(e instanceof Error ? e.message : "تعذّر تحميل المستند"); });
+    setLoadError(null);
+    setDoc(null);
+    api
+      .getDocument(docId)
+      .then((d) => {
+        if (!active) return;
+        setDoc(d);
+        setVision(!d.has_text);
+      })
+      .catch((e) => {
+        if (!active) return;
+        const msg = e instanceof Error ? e.message : "تعذّر تحميل المستند";
+        setLoadError(msg);
+        showToast(msg);
+      });
+
     const cached = analysisCache.current[docId];
-    setAnalysis(cached ?? null);
-    return () => { active = false; };
+    if (cached) {
+      setAnalysis(cached);
+    } else {
+      setAnalysis(null);
+      api
+        .getAnalysis(docId)
+        .then((saved) => {
+          if (!active) return;
+          analysisCache.current[docId] = saved;
+          setAnalysis(saved);
+        })
+        .catch(() => {
+          /* no saved analysis yet — user can run it from the summary tab */
+        });
+    }
+    return () => {
+      active = false;
+    };
   }, [docId, showToast]);
 
   const runAnalyze = async () => {
     setBusy(true);
     try {
-      const res = await api.analyze(docId);
+      const res = await api.analyze(docId, { vision });
       analysisCache.current[docId] = res;
       setAnalysis(res);
       await refreshStatus();
@@ -60,6 +112,17 @@ export function DocumentWorkspace({ docId }: { docId: string }) {
     }
   };
 
+  if (loadError) {
+    return (
+      <div className="card p-8 text-center">
+        <p className="text-sm text-rose-700">{loadError}</p>
+        <button type="button" className="btn-secondary mt-4 text-xs" onClick={() => void loadDoc()}>
+          إعادة المحاولة
+        </button>
+      </div>
+    );
+  }
+
   if (!doc) {
     return <div className="card p-10 text-center text-sm text-slate-400">جارٍ تحميل المستند…</div>;
   }
@@ -70,6 +133,17 @@ export function DocumentWorkspace({ docId }: { docId: string }) {
     ["chat", "المحادثة"],
     ["pages", "الصفحات"],
   ];
+
+  const analyzeButton = (
+    <button
+      type="button"
+      disabled={busy || !health?.llm_available}
+      onClick={() => void runAnalyze()}
+      className="btn-primary mt-5"
+    >
+      {busy ? "جارٍ التحليل…" : "تشغيل التحليل"}
+    </button>
+  );
 
   return (
     <div className="space-y-5">
@@ -106,6 +180,18 @@ export function DocumentWorkspace({ docId }: { docId: string }) {
           {!health?.llm_available && <div className="mb-5"><ApiKeyCard feature="الملخص التنفيذي" /></div>}
           {analysis ? (
             <>
+              <div className="mb-4 flex flex-wrap items-center gap-3">
+                <span className="badge bg-emerald-50 text-brand-700">ملخص تحليلي</span>
+                <span className="flex-1" />
+                <button
+                  type="button"
+                  disabled={busy || !health?.llm_available}
+                  onClick={() => void runAnalyze()}
+                  className="btn-secondary text-xs"
+                >
+                  {busy ? "جارٍ التحليل…" : "إعادة تشغيل التحليل"}
+                </button>
+              </div>
               {analysis.truncated && (
                 <p className="mb-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">
                   المستند كبير — تم استخدام فهرس الصفحات بدلاً من النص الكامل.
@@ -117,9 +203,18 @@ export function DocumentWorkspace({ docId }: { docId: string }) {
             <div className="py-10 text-center">
               <div className="text-4xl">🧠</div>
               <p className="mt-3 text-sm text-slate-600">شغّل التحليل لإنشاء ملخص تنفيذي واستخراج الكيانات</p>
-              <button type="button" disabled={busy || !health?.llm_available} onClick={() => void runAnalyze()} className="btn-primary mt-5">
-                {busy ? "جارٍ التحليل…" : "تشغيل التحليل"}
-              </button>
+              {!doc.has_text && (
+                <label className="mt-4 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-500">
+                  <input
+                    type="checkbox"
+                    checked={vision}
+                    onChange={(e) => setVision(e.target.checked)}
+                    className="accent-brand-600"
+                  />
+                  تحليل الصفحات كصور (مستند ممسوح ضوئياً)
+                </label>
+              )}
+              {analyzeButton}
             </div>
           )}
         </div>
@@ -168,6 +263,7 @@ export function DocumentWorkspace({ docId }: { docId: string }) {
           totalPages={doc.page_count}
           onClose={() => setViewerPage(null)}
           onPageChange={setViewerPage}
+          onChanged={() => void refreshDoc()}
         />
       )}
     </div>

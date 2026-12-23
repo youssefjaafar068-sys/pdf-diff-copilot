@@ -121,7 +121,11 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               onChange={(e) => setApiKey(e.target.value)}
               onBlur={() => { if (apiKey.trim() && apiKey.trim() !== savedKey) saveKey(apiKey); }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") { e.preventDefault(); saveKey(apiKey); e.currentTarget.blur(); }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  saveKey(apiKey);
+                  e.currentTarget.blur();
+                }
               }}
               placeholder="مفتاح API…"
               className="w-32 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-left outline-none focus:border-brand-500 sm:w-40"

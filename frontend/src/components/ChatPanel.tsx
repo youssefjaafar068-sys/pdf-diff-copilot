@@ -28,10 +28,29 @@ export function ChatPanel({
     setSessionId(null);
     setMessages([]);
     setError(null);
-    api
-      .createSession(docId)
-      .then((s) => { if (active) setSessionId(s.session_id); })
-      .catch((e) => { if (active) setError(e instanceof Error ? e.message : "تعذّر إنشاء الجلسة"); });
+    (async () => {
+      try {
+        const sessions = await api.listSessions(docId);
+        if (!active) return;
+        if (sessions.length) {
+          const detail = await api.getSession(sessions[0].id);
+          if (!active) return;
+          setSessionId(detail.id);
+          setMessages(
+            detail.messages.map((m) => ({
+              role: m.role,
+              content: m.content,
+              citations: m.citations,
+            })),
+          );
+          return;
+        }
+        const s = await api.createSession(docId);
+        if (active) setSessionId(s.session_id);
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : "تعذّر إنشاء الجلسة");
+      }
+    })();
     return () => { active = false; };
   }, [docId]);
 
@@ -56,32 +75,46 @@ export function ChatPanel({
     }
     setMessages((cur) => [...cur, { role: "user", content }, { role: "assistant", content: "" }]);
     setStreaming(true);
-    await api.chatStream(sid, content, {
-      onDelta: (delta) => {
-        setMessages((cur) => {
-          const copy = [...cur];
-          const last = copy[copy.length - 1];
-          if (last && last.role === "assistant") copy[copy.length - 1] = { ...last, content: last.content + delta };
-          return copy;
-        });
-      },
-      onDone: (done) => {
-        setMessages((cur) => {
-          const copy = [...cur];
-          const last = copy[copy.length - 1];
-          if (last && last.role === "assistant") {
-            copy[copy.length - 1] = { ...last, content: done.content, citations: done.citations };
-          }
-          return copy;
-        });
-        void refreshStatus();
-      },
-      onError: (msg) => {
-        setError(msg);
-        setMessages((cur) => cur.filter((m) => m.content !== ""));
-      },
-    }, { vision });
-    setStreaming(false);
+    const dropEmptyReply = () => {
+      setMessages((cur) => {
+        const last = cur[cur.length - 1];
+        if (last && last.role === "assistant" && !last.content) return cur.slice(0, -1);
+        return cur;
+      });
+    };
+    try {
+      await api.chatStream(sid, content, {
+        onDelta: (delta) => {
+          setMessages((cur) => {
+            const copy = [...cur];
+            const last = copy[copy.length - 1];
+            if (last && last.role === "assistant") copy[copy.length - 1] = { ...last, content: last.content + delta };
+            return copy;
+          });
+        },
+        onDone: (done) => {
+          setMessages((cur) => {
+            const copy = [...cur];
+            const last = copy[copy.length - 1];
+            if (last && last.role === "assistant") {
+              copy[copy.length - 1] = { ...last, content: done.content, citations: done.citations };
+            }
+            return copy;
+          });
+          void refreshStatus();
+        },
+        onError: (msg) => {
+          setError(msg);
+          dropEmptyReply();
+        },
+      }, { vision });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setError(e instanceof Error ? e.message : "تعذّر الاتصال بالخادم");
+      dropEmptyReply();
+    } finally {
+      setStreaming(false);
+    }
   };
 
   return (
@@ -139,7 +172,10 @@ export function ChatPanel({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); }
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                void send();
+              }
             }}
             placeholder="اسأل عن المستند… (Enter للإرسال، Shift+Enter لسطر جديد)"
             className="field flex-1 resize-none"

@@ -198,9 +198,16 @@ class LLMClient:
         raise LLMError(f"تعذّر الاتصال بالنموذج بعد {attempts} محاولات: {last}")
 
     # ------------------------------------------------------ Anthropic adapter
-    def _anthropic_request(self, messages: list[dict[str, Any]], model: str,
-                           temperature: float, max_tokens: int, stream: bool) -> Any:
-        """Translate OpenAI-style messages into Anthropic Messages API payload."""
+    def _anthropic_headers(self) -> dict[str, str]:
+        return {
+            "x-api-key": self.settings.openai_api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+
+    def _anthropic_payload(self, messages: list[dict[str, Any]], model: str,
+                           temperature: float, max_tokens: int, stream: bool) -> dict[str, Any]:
+        """Translate OpenAI-style messages into an Anthropic Messages API payload."""
         system_parts: list[str] = []
         chat: list[dict[str, Any]] = []
         for m in messages:
@@ -245,19 +252,29 @@ class LLMClient:
         }
         if system_parts:
             payload["system"] = "\n\n".join(system_parts)
-        headers = {
-            "x-api-key": self.settings.openai_api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        return self._http.post(f"{self.anthropic_base_url}/messages", headers=headers, json=payload)
+        return payload
+
+    def _anthropic_request(self, messages: list[dict[str, Any]], model: str,
+                           temperature: float, max_tokens: int, stream: bool,
+                           raise_on_error: bool = False) -> Any:
+        payload = self._anthropic_payload(messages, model, temperature, max_tokens, stream)
+        resp = self._http.post(
+            f"{self.anthropic_base_url}/messages", headers=self._anthropic_headers(), json=payload
+        )
+        if raise_on_error:
+            resp.raise_for_status()
+        return resp
 
     def _anthropic_complete(self, messages: list[dict[str, Any]], model: str,
                             temperature: float, max_tokens: int) -> LLMResult:
-        resp = self._with_retries(
-            self._anthropic_request, messages, model, temperature, max_tokens, False
-        )
-        resp.raise_for_status()
+        try:
+            resp = self._with_retries(
+                self._anthropic_request, messages, model, temperature, max_tokens, False, True
+            )
+        except LLMError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise LLMError(f"تعذّر الاتصال بمزوّد Anthropic: {exc}") from exc
         data = resp.json()
         content = "".join(
             b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
@@ -272,16 +289,12 @@ class LLMClient:
             usage = self._fallback_usage(messages, content)
         return LLMResult(content=content, usage=usage)
 
-    def _anthropic_stream(self, messages: list[dict[str, Any]], model: str,
-                          temperature: float, max_tokens: int) -> Iterator[dict[str, Any]]:
-        resp = self._with_retries(
-            self._anthropic_request, messages, model, temperature, max_tokens, True
-        )
-        resp.raise_for_status()
+    def _iter_anthropic_sse(self, lines: Any,
+                            messages: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         usage = Usage()
         parts: list[str] = []
         try:
-            for line in resp.iter_lines():
+            for line in lines:
                 if not line.startswith("data:"):
                     continue
                 try:
@@ -313,6 +326,51 @@ class LLMClient:
         if usage.total_tokens == 0:
             usage = self._fallback_usage(messages, content)
         yield {"type": "done", "content": content, "usage": usage.to_dict()}
+
+    def _anthropic_stream_http(self, url: str, headers: dict[str, str],
+                               payload: dict[str, Any],
+                               messages: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        attempts = max(1, self.settings.max_retries)
+        last_err: LLMError | None = None
+        for attempt in range(attempts):
+            try:
+                with self._http.stream("POST", url, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = ""
+                        try:
+                            body = resp.read().decode("utf-8", "replace")[:300]
+                        except Exception:  # noqa: BLE001
+                            pass
+                        err = LLMError(
+                            f"أعاد المزوّد خطأ {resp.status_code}: {body or 'غير معروف'}"
+                        )
+                        if resp.status_code >= 500 and attempt < attempts - 1:
+                            last_err = err
+                        else:
+                            raise err
+                    else:
+                        yield from self._iter_anthropic_sse(resp.iter_lines(), messages)
+                        return
+            except LLMError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - connection error before any output
+                raise LLMError(f"تعذّر الاتصال بمزوّد Anthropic: {exc}") from exc
+            time.sleep(min(2 ** attempt + 0.5, 8.0))
+        raise last_err or LLMError("تعذّر الاتصال بمزوّد Anthropic.")
+
+    def _anthropic_stream(self, messages: list[dict[str, Any]], model: str,
+                          temperature: float, max_tokens: int) -> Iterator[dict[str, Any]]:
+        payload = self._anthropic_payload(messages, model, temperature, max_tokens, stream=True)
+        url = f"{self.anthropic_base_url}/messages"
+        if hasattr(self._http, "stream"):
+            yield from self._anthropic_stream_http(url, self._anthropic_headers(), payload, messages)
+            return
+        # Lightweight test doubles only implement ``post``.
+        resp = self._with_retries(
+            self._anthropic_request, messages, model, temperature, max_tokens, True
+        )
+        resp.raise_for_status()
+        yield from self._iter_anthropic_sse(resp.iter_lines(), messages)
 
     # -------------------------------------------------------------- complete
     def _extract_usage(self, response: Any) -> Usage:

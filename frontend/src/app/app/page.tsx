@@ -16,6 +16,33 @@ export default function AppPage() {
   }
 
   if (!activeId) {
+    const pending = docs.find((d) => d.status === "processing");
+    const failed = docs.find((d) => d.status === "error");
+    if (pending) {
+      return (
+        <div className="card flex flex-col items-center justify-center p-14 text-center">
+          <div className="text-5xl">⏳</div>
+          <h1 className="mt-4 text-xl font-bold">جارٍ استخراج النص والجداول…</h1>
+          <p className="mt-2 max-w-md text-sm leading-7 text-slate-500">
+            {pending.filename} — قد يستغرق الملف الكبير بعض الوقت، وستظهر النتيجة تلقائياً.
+          </p>
+        </div>
+      );
+    }
+    if (failed) {
+      return (
+        <div className="card flex flex-col items-center justify-center p-14 text-center">
+          <div className="text-5xl">⚠️</div>
+          <h1 className="mt-4 text-xl font-bold">تعذّرت معالجة الملف</h1>
+          <p className="mt-2 max-w-md text-sm leading-7 text-rose-700">
+            {failed.filename}{failed.error ? ` — ${failed.error}` : ""}
+          </p>
+          <p className="mt-1 max-w-md text-sm leading-7 text-slate-500">
+            احذف الملف من الشريط الجانبي وأعد رفعه، أو جرّب ملف PDF آخر.
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="card flex flex-col items-center justify-center p-14 text-center">
         <div className="text-5xl">📄</div>
