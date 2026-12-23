@@ -3,12 +3,18 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import React, { useEffect, useRef, useState } from "react";
-import { getModelSettings } from "@/lib/api";
+import { clearModelSettings, getModelSettings, setModelSettings } from "@/lib/api";
 import { fmtCost, fmtTokens } from "@/lib/format";
+import type { ProviderId } from "@/lib/types";
 import { BrandMark } from "./Brand";
 import { Filename } from "./Filename";
-import { ModelSettingsModal } from "./ModelSettingsModal";
 import { useWorkspace } from "./WorkspaceProvider";
+
+const PRESETS: Record<ProviderId, { label: string; model: string; baseUrl: string }> = {
+  openai: { label: "OpenAI", model: "gpt-4o-mini", baseUrl: "https://api.openai.com/v1" },
+  google: { label: "Gemini", model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/" },
+  anthropic: { label: "Claude", model: "claude-3-5-haiku-latest", baseUrl: "https://api.anthropic.com/v1" },
+};
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -19,13 +25,34 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   } = useWorkspace();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeProvider, setActiveProvider] = useState<string | null>(null);
+  const [provider, setProvider] = useState<ProviderId>("openai");
+  const [apiKey, setApiKey] = useState("");
+  const [savedKey, setSavedKey] = useState("");
 
   useEffect(() => {
     const saved = getModelSettings();
-    setActiveProvider(saved ? saved.provider : null);
-  }, [settingsOpen]);
+    if (saved) {
+      setProvider(saved.provider);
+      setApiKey(saved.apiKey);
+      setSavedKey(saved.apiKey);
+    }
+  }, []);
+
+  const saveKey = (key: string, prov: ProviderId = provider) => {
+    const clean = key.trim();
+    if (!clean) return;
+    const preset = PRESETS[prov];
+    setModelSettings({ provider: prov, apiKey: clean, model: preset.model, baseUrl: preset.baseUrl });
+    setSavedKey(clean);
+    void refreshStatus();
+  };
+
+  const removeKey = () => {
+    clearModelSettings();
+    setApiKey("");
+    setSavedKey("");
+    void refreshStatus();
+  };
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -72,14 +99,44 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           <span className="badge bg-slate-100 text-slate-700" title="إجمالي التوكنات والتكلفة">
             {fmtTokens((cost?.prompt_tokens ?? 0) + (cost?.completion_tokens ?? 0))} توكن · {fmtCost(cost?.cost_usd)}
           </span>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className={`btn-secondary px-3 py-1.5 text-xs ${activeProvider ? "border-brand-500 text-brand-700" : ""}`}
-            title="إعداد مفتاح OpenAI / Google Gemini / Anthropic Claude"
-          >
-            ⚙ إعدادات النموذج{activeProvider ? " ✓" : ""}
-          </button>
+          {/* Compact inline API key control */}
+          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-0.5" title="أدخل مفتاح OpenAI أو Gemini أو Claude (يُحفظ في متصفحك فقط)">
+            <select
+              aria-label="مزوّد النموذج"
+              value={provider}
+              onChange={(e) => {
+                const next = e.target.value as ProviderId;
+                setProvider(next);
+                if (savedKey) saveKey(savedKey, next);
+              }}
+              className="rounded-lg bg-transparent px-1.5 py-1 text-xs font-medium text-slate-700 outline-none"
+            >
+              {Object.entries(PRESETS).map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
+            </select>
+            <input
+              type="password"
+              dir="ltr"
+              aria-label="مفتاح API"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              onBlur={() => { if (apiKey.trim() && apiKey.trim() !== savedKey) saveKey(apiKey); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); saveKey(apiKey); e.currentTarget.blur(); }
+              }}
+              placeholder="مفتاح API…"
+              className="w-32 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-left outline-none focus:border-brand-500 sm:w-40"
+            />
+            {savedKey ? (
+              <button
+                type="button"
+                onClick={removeKey}
+                className="rounded-lg px-1.5 py-1 text-xs font-bold text-brand-700 hover:bg-emerald-50"
+                title="تم الحفظ · اضغط لمسح المفتاح"
+              >
+                ✓
+              </button>
+            ) : null}
+          </div>
           <Link href="/" className="btn-ghost px-2 py-1 text-xs">الرئيسية</Link>
         </div>
       </header>
@@ -180,11 +237,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <main className="min-w-0 flex-1 p-5 md:p-7">{children}</main>
       </div>
 
-      <ModelSettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onSaved={() => void refreshStatus()}
-      />
     </div>
   );
 }
