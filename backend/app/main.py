@@ -442,8 +442,11 @@ def analyze_document(request: Request, doc_id: str, payload: AnalyzeRequest | No
     )
     base = llm.build_messages(llm.SYSTEM_TEMPLATE, context)
 
-    summary_res = client.complete(base + [{"role": "user", "content": SUMMARY_INSTRUCTION}], temperature=0.2)
-    entities_res = client.complete(base + [{"role": "user", "content": ENTITIES_INSTRUCTION}], temperature=0.0)
+    try:
+        summary_res = client.complete(base + [{"role": "user", "content": SUMMARY_INSTRUCTION}], temperature=0.2)
+        entities_res = client.complete(base + [{"role": "user", "content": ENTITIES_INSTRUCTION}], temperature=0.0)
+    except LLMError as exc:
+        raise HTTPException(502, str(exc)) from exc
     entities = extract_json_object(entities_res.content) or {}
 
     combined = Usage(

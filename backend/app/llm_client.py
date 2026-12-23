@@ -177,8 +177,14 @@ class LLMClient:
                 time.sleep(min(2 ** attempt + 0.5, 8.0))
             except APIStatusError as exc:
                 last = exc
+                body = ""
+                try:
+                    body = (exc.response.text or "").strip()[:300]
+                except Exception:  # noqa: BLE001
+                    pass
+                detail = body or exc.message
                 if exc.status_code < 500 or attempt == attempts - 1:
-                    raise LLMError(f"أعاد المزوّد خطأ {exc.status_code}: {exc.message}") from exc
+                    raise LLMError(f"أعاد المزوّد خطأ {exc.status_code}: {detail}") from exc
                 time.sleep(min(2 ** attempt + 0.5, 8.0))
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
@@ -347,6 +353,17 @@ class LLMClient:
             completion_tokens=estimate_tokens(content),
         )
 
+    def _model_candidates(self, vision: bool = False) -> list[str]:
+        """Google keys differ in available Gemini models; try known fallbacks on 404."""
+        primary = self.model_for(vision)
+        fallbacks = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+        return [primary] + [m for m in fallbacks if m != primary]
+
+    @staticmethod
+    def _is_404(exc: LLMError) -> bool:
+        cause = getattr(exc, "__cause__", None)
+        return getattr(cause, "status_code", None) == 404
+
     def complete(self, messages: list[dict[str, Any]], temperature: float = 0.2,
                  max_tokens: int = 2048, vision: bool = False) -> LLMResult:
         if not self.available:
@@ -356,16 +373,28 @@ class LLMClient:
             return self._anthropic_complete(messages, self.model_for(vision), temperature, max_tokens)
 
         create = self._client_for(vision).chat.completions.create
+        models = self._model_candidates(vision) if self.provider == "google" else [self.model_for(vision)]
+        response = None
+        last_err: LLMError | None = None
+        for model in models:
+            def _call(m: str = model) -> Any:
+                return create(
+                    model=m,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
 
-        def _call() -> Any:
-            return create(
-                model=self.model_for(vision),
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-
-        response = self._with_retries(_call)
+            try:
+                response = self._with_retries(_call)
+                break
+            except LLMError as exc:
+                last_err = exc
+                if self.provider == "google" and self._is_404(exc):
+                    continue
+                raise
+        if response is None:
+            raise last_err or LLMError("لم يُرجع النموذج استجابة.")
         try:
             content = response.choices[0].message.content or ""
         except (IndexError, AttributeError):
@@ -388,18 +417,30 @@ class LLMClient:
             return
 
         create = self._client_for(vision).chat.completions.create
+        models = self._model_candidates(vision) if self.provider == "google" else [self.model_for(vision)]
+        stream_resp = None
+        last_err: LLMError | None = None
+        for model in models:
+            def _call(m: str = model) -> Any:
+                return create(
+                    model=m,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
 
-        def _call() -> Any:
-            return create(
-                model=self.model_for(vision),
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=True,
-                stream_options={"include_usage": True},
-            )
-
-        stream_resp = self._with_retries(_call)
+            try:
+                stream_resp = self._with_retries(_call)
+                break
+            except LLMError as exc:
+                last_err = exc
+                if self.provider == "google" and self._is_404(exc):
+                    continue
+                raise
+        if stream_resp is None:
+            raise last_err or LLMError("لم يُرجع النموذج استجابة.")
         usage = Usage()
         parts: list[str] = []
         try:

@@ -123,6 +123,30 @@ def test_stream_usage_fallback_when_provider_omits_usage():
     assert events[-1]["usage"]["completion_tokens"] > 0
 
 
+def test_google_model_fallback_on_404():
+    from openai import NotFoundError
+    import httpx2
+
+    s = config.Settings(provider="google", openai_api_key="AIzaTest",
+                        openai_base_url=config.PROVIDERS["google"]["base_url"],
+                        model_name="gemini-2.5-flash")
+    c = llm_client.LLMClient(s)
+    used = []
+
+    def fake_create(**kwargs):
+        used.append(kwargs["model"])
+        if kwargs["model"] == "gemini-2.5-flash":
+            resp = httpx2.Response(404, text='{"error":"model not found"}',
+                                   request=httpx2.Request("POST", "https://x"))
+            raise NotFoundError(message="Error code: 404", response=resp, body=None)
+        return _response("OK from fallback")
+
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    res = c.complete([{"role": "user", "content": "hi"}])
+    assert res.content == "OK from fallback"
+    assert used[:2] == ["gemini-2.5-flash", "gemini-2.0-flash"]
+
+
 def test_anthropic_adapter_complete_and_stream():
     class FakeResponse:
         def __init__(self, payload=None, lines=None):
