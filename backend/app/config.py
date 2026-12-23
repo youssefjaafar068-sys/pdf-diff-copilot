@@ -18,7 +18,9 @@ except Exception:  # pragma: no cover
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+# Serverless hosts (e.g. Vercel) mount the bundle read-only, so DATA_DIR can be
+# pointed at a writable path such as /tmp/pdfdiff-data via the environment.
+DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR / "data").expanduser()
 UPLOAD_DIR = DATA_DIR / "uploads"
 IMAGE_DIR = DATA_DIR / "page_images"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
